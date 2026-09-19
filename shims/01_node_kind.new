@@ -1,0 +1,12 @@
+def kind(n: str) -> str:
+    # SHIM: a node may declare its kind. The study's GraphML came from a tree
+    # build whose sample nodes were ENA accessions, so kinds were guessed from
+    # the id prefix; this pipeline writes the kind as a node attribute, so
+    # sample ids need not be accessions. Feature-set membership is still tested
+    # first, which preserves the dropping of nodes that carry no feature.
+    if n not in MUT_SET and n not in CDS_SET and n not in FAM_SET:
+        _d = G.nodes[n].get("kind") if n in G.nodes else None
+        if _d in ("sample", "internal"):
+            return _d
+    if n in MUT_SET:                      return "mutation"
+    if n in CDS_SET:                      return "cds"

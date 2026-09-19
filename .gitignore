@@ -1,0 +1,7 @@
+work/
+results/
+.fixture/
+__pycache__/
+*.pyc
+config.yaml
+*.joblib

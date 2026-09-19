@@ -1,0 +1,84 @@
+# AmrChannelGNN pipeline configuration.
+# Copy to config.yaml and edit. Every path is yours; nothing is guessed.
+
+gff_dir:  data/gff            # one annotated genome per file (.gff/.gff3[.gz]).
+                              # A genome FASTA must be reachable: either the
+                              # ##FASTA section inside the GFF, or a .fna with
+                              # the same stem beside it.
+metadata: data/metadata.csv   # one row per isolate
+work_dir: work                # intermediate artifacts
+results_dir: results          # result tables and the report
+threads: 8
+
+sample_col: sample            # MUST hold the same ids as the GFF file stems
+st_col: ST                    # sequence type; used for the lineage baselines
+                              # and for the ST-disjoint validation split
+antibiotic: CIP               # focus drug of the concentration read-out
+
+gff:
+  translation_table: 11
+  min_aa: 20                  # drop CDS shorter than this (contig-edge junk)
+
+cluster:
+  backend: auto               # panta | mmseqs | gene_name | auto
+                              # auto picks panta when panta_dir or run_panta is
+                              # set, else mmseqs if installed, else gene_name.
+  panta_dir: null             # the directory PanTA was given with -o (or -c for
+                              # `panta add`). THIS IS THE STUDY'S PATH. PanTA
+                              # must have been run on the SAME GFF files as
+                              # gff_dir: cluster members are matched to CDS
+                              # nodes through their locus tags, and stage 02
+                              # prints the match rate — it aborts at 0 % and
+                              # warns below 90 %.
+  run_panta: false            # run `panta main` from here instead. Convenience
+                              # only: a real cohort takes hours and belongs in
+                              # a job script.
+  identity: 0.70              # PanTA -i, only with run_panta (PanTA's default)
+  min_seq_id: 0.90            # mmseqs only
+  coverage: 0.80              # mmseqs only
+
+annotate:
+  organism: Escherichia       # REQUIRED for point mutations. Without it
+                              # AMRFinderPlus reports acquired genes only, the
+                              # target-alteration channel stays empty and no
+                              # POINT:: nodes exist.
+  existing_tsv: null          # validate an existing output instead of running
+                              # AMRFinderPlus. It must come from THIS
+                              # pipeline's work/proteins.faa.
+
+features:
+  n_components: 256
+  min_df: 1                   # a k-mer must occur in this many distinct NODES.
+                              # Raising it prunes singleton k-mers; check your
+                              # known determinants keep their k-mers first.
+  max_df_frac: 0.99
+  seed: 0
+
+split:
+  test_list: null             # JSON list of held-out ids. Supply one if you
+                              # have it: a redrawn test set is not the test set
+                              # your earlier numbers were measured on.
+  test_frac: 0.20
+  val_frac: 0.20
+  seed: 0
+
+model:
+  seeds: [0, 1, 2, 3, 4]
+  epochs: 2000
+  patience: 400
+  bootstrap: 2000
+
+# One entry per configuration to run. All arms must share the seed list: the
+# comparisons in the report are paired by seed.
+arms:
+  - {name: default,        point_pooling: pooled,     channel_mode: mechanism}
+  - {name: rep2,           point_pooling: pooled,     channel_mode: mechanism}
+  - {name: rep3,           point_pooling: pooled,     channel_mode: mechanism}
+  - {name: pooled_one,     point_pooling: pooled_one, channel_mode: mechanism}
+  - {name: allele,         point_pooling: allele,     channel_mode: mechanism}
+  - {name: single_channel, point_pooling: pooled,     channel_mode: single}
+  # family_mode: updown adds cds -> gene_family, giving a two-hop
+  # allele -> family -> allele path. With the default 'down' the only
+  # encoder relation gives each CDS exactly one neighbour, so GATv2's
+  # softmax runs over one element and attention is the identity.
+  - {name: family_updown,  point_pooling: pooled,     channel_mode: mechanism, family_mode: updown}
