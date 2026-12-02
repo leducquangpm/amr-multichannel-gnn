@@ -32,9 +32,13 @@ TABLES = {
     "cohort": "t1_cohort",
     "graph": "t2_graph_filter",
     "channels": "t3_channels",
+    "absent": "t3b_absent_nodes",
     "containment": "t4_containment",
     "baselines": "t6_baselines",
     "baselines_amr_free": "t6b_baselines_amr_free",
+    "gbm": "t6c_baseline_gbm_perdrug",
+    "gbm_paired": "t6d_gnn_vs_gbm_paired",
+    "gbm_hparams": "t6e_gbm_selected_hyperparams",
     "decomposition": "t6_decomposition",
     "perdrug": "t7_perdrug",
     "seeds": "t8_seeds",
@@ -50,9 +54,18 @@ def read_csv(path):
         return list(csv.DictReader(fh))
 
 
+# Tables whose name extends another table's name. Without this list the glob
+# for "t1_cohort_*" would pick up t1_cohort_totals.csv.
+_LONGER = ("t1_cohort_totals", "t6_baselines_meta")
+
+
 def find(run_dir, stem):
-    hits = sorted(glob.glob(os.path.join(run_dir, f"{stem}_*.csv"))) or \
-        sorted(glob.glob(os.path.join(run_dir, f"{stem}.csv")))
+    exact = os.path.join(run_dir, f"{stem}.csv")
+    if os.path.exists(exact):
+        return exact
+    hits = [h for h in sorted(glob.glob(os.path.join(run_dir, f"{stem}_*.csv")))
+            if not any(o != stem and o.startswith(stem + "_")
+                       and os.path.basename(h).startswith(o) for o in _LONGER)]
     return hits[0] if hits else None
 
 
@@ -143,17 +156,16 @@ def main(argv=None) -> int:
     prov_rows = []
     for r in runs:
         c = (r["config"] or [{}])[0]
-        prov_rows.append([r["name"], c.get("MUTATION_MODE", "?"),
-                          c.get("POINT_POOLING", "?"), c.get("CHANNEL_MODE", "?"),
+        prov_rows.append([r["name"], c.get("CHANNEL_MODE", "?"),
+                          c.get("FAMILY_MODE", "?"),
                           c.get("SEEDS", "?"), c.get("n_samples", "?"),
-                          c.get("n_test", "?")])
-    W(md_table(["run", "mutation_mode", "point_pooling", "channel_mode",
-                "seeds", "n samples", "n test"], prov_rows))
-    cfgs = {(p[1], p[4], p[5]) for p in prov_rows}
-    if len({p[4] for p in prov_rows}) > 1:
+                          c.get("n_test", "?"), c.get("GBM_BACKEND", "?")])
+    W(md_table(["run", "channel_mode", "family_mode",
+                "seeds", "n samples", "n test", "GBM backend"], prov_rows))
+    if len({p[3] for p in prov_rows}) > 1:
         W("> **The runs do not share a seed list.** Every paired comparison "
           "below is therefore invalid; re-run the arms with identical seeds.\n")
-    if len({p[5] for p in prov_rows}) > 1:
+    if len({p[4] for p in prov_rows}) > 1:
         W("> **The runs do not share a cohort size.** They are not comparable.\n")
     for r in runs:
         if r["missing"]:
@@ -172,7 +184,6 @@ def main(argv=None) -> int:
                               f"{c.get('n_val','?')} / {c.get('n_test','?')}"],
         ["isolates in no split", c.get("n_unassigned", "?")],
         ["CDS nodes", c.get("n_cds_nodes", "?")],
-        ["mutation nodes", c.get("n_mutation_nodes", "?")],
         ["POINT:: pseudo-alleles", c.get("n_point_nodes", "?")],
         ["::absent pseudo-alleles", c.get("n_absent_nodes", "?")],
         ["carriage edges", c.get("n_carriage_edges", "?")],
@@ -181,6 +192,20 @@ def main(argv=None) -> int:
     if str(c.get("n_unassigned", "0")) not in ("0", "?"):
         W(f"> {c['n_unassigned']} isolate(s) appear in no split. Report that "
           f"figure rather than rounding the split sizes to match the cohort.\n")
+
+    ab = ref["absent"]
+    if ab:
+        W("\n### Loss nodes (`<gene>::absent`)\n")
+        W("Carriers are counted on the unfiltered graph and grouped by gene, "
+          "so a node does not depend on the prevalence filters. \"Absent\" "
+          "means no CDS clustered under that gene name.\n\n")
+        W(md_table(["gene", "clusters merged", "channel", "carriers", "absent",
+                    "fraction absent", "built"],
+                   [[r.get("gene"), r.get("n_clusters"), r.get("channel", ""),
+                     r.get("n_carriers"), r.get("n_absent"),
+                     f(r.get("frac_absent"), 3),
+                     "yes" if str(r.get("built")) == "1"
+                     else f"no ({r.get('reason', '')})"] for r in ab]))
 
     # ── per-drug ─────────────────────────────────────────────────────────
     W("\n## 3. Per-drug performance against the lineage floor\n")
@@ -255,6 +280,36 @@ def main(argv=None) -> int:
               f"the margin against the resistome-free baseline; the full one "
               f"flatters or penalises the model by roughly this much.\n")
 
+    # ── flat reference model ─────────────────────────────────────────────
+    gb, gp = ref["gbm"], ref["gbm_paired"]
+    if gb:
+        W("\n### Flat reference: gradient boosting on the same matrix\n")
+        W("Not a floor but a reference: does a conventional flat model reach "
+          "the same accuracy without the typed decomposition? Hyperparameters "
+          "and the decision threshold are chosen per drug and seed on the "
+          "validation split; `noamr` removes the same columns as the "
+          "resistome-free kNN.\n\n")
+        W(md_table(["", "panel-mean balanced accuracy"], [
+            ["model", f(mean(col(gb, "bal_acc_GNN")), 4)],
+            ["GBM, full matrix", f(mean(col(gb, "bal_acc_GBM_full")), 4)],
+            ["GBM, resistome removed", f(mean(col(gb, "bal_acc_GBM_noamr")), 4)],
+            ["kNN, resistome removed",
+             f(mean(col(gb, "bal_acc_kNN_no_amr_family")), 4)]]))
+        if gp:
+            W("\n" + md_table(
+                ["comparison", "paired diff", "95% CI", "seeds positive",
+                 "sign-test p", "verdict"],
+                [[r.get("comparison"), f(r.get("mean_diff"), 4),
+                  f"[{f(r.get('ci95_lo'), 4)}, {f(r.get('ci95_hi'), 4)}]",
+                  f"{r.get('n_positive')}/{r.get('n_seeds')}",
+                  r.get("sign_test_p"), r.get("resolvable")] for r in gp]))
+        with open(os.path.join(tbl_dir, "table_gbm_perdrug.csv"), "w",
+                  newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(list(gb[0].keys()))
+            for r in gb:
+                w.writerow(list(r.values()))
+
     # ── concentration ────────────────────────────────────────────────────
     W("\n## 4. Where the evidence lands\n")
     conc = ref["concentration"]
@@ -309,7 +364,8 @@ def main(argv=None) -> int:
             if r is ref or not r["seeds"]:
                 continue
             row = [r["name"]]
-            for key in ("mean_bal", "mean_plaus", "lift_focus", "neff_focus"):
+            for key in ("mean_bal", "mean_plaus", "pc1", "min_corr",
+                        "lift_focus", "neff_focus"):
                 st = paired(r["seeds"], ref["seeds"], key)
                 row.append("—" if st is None else
                            f"{st['diff']:+.4f} [{st['lo']:+.4f}, {st['hi']:+.4f}] "
@@ -317,8 +373,14 @@ def main(argv=None) -> int:
             arms.append(row)
         if arms:
             W(md_table(["run vs reference", "balanced accuracy",
-                        "plausibility", "determinant lift", "effective nodes"],
-                       arms))
+                        "plausibility", "profile PC1 share",
+                        "min profile correlation", "determinant lift",
+                        "effective nodes"], arms))
+            W("\nPC1 share and minimum correlation describe the "
+              "drug-by-channel profile matrix P. A run with fewer non-empty "
+              "channels (the single-channel ablation has three) makes any "
+              "matrix look more uniform, so read those two columns as what "
+              "the run can express, not as a measured collapse.\n")
             n_seed = len({int(s["seed"]) for s in ref["seeds"]})
             W(f"\nWith {n_seed} seeds an exact sign-flip test cannot go below "
               f"p = {2 / 2 ** n_seed:.4f} however clean the split, so that is "
@@ -326,30 +388,6 @@ def main(argv=None) -> int:
               f"design did not resolve the difference — not that there is "
               f"none.\n")
 
-        # replicate floor: runs with an identical configuration
-        groups = {}
-        for r in runs:
-            cc = (r["config"] or [{}])[0]
-            groups.setdefault((cc.get("MUTATION_MODE"), cc.get("POINT_POOLING"),
-                               cc.get("CHANNEL_MODE")), []).append(r)
-        for key, grp in groups.items():
-            if len(grp) < 2:
-                continue
-            W(f"\n### Technical replicate floor ({len(grp)} identical runs)\n")
-            rows = []
-            for metric, label in (("mean_bal", "balanced accuracy"),
-                                  ("mean_plaus", "plausibility"),
-                                  ("lift_focus", "determinant lift"),
-                                  ("neff_focus", "effective nodes")):
-                vals = [mean(col(r["seeds"], metric)) for r in grp]
-                sd = stats.stdev(vals) if len(vals) > 1 else 0.0
-                rows.append([label] + [f(v, 5) for v in vals] +
-                            [f(sd, 5), f(max(vals) - min(vals), 5)])
-            W(md_table(["metric"] + [r["name"] for r in grp] + ["s.d.", "span"],
-                       rows))
-            W("\nEvery difference quoted elsewhere should be read against "
-              "these numbers: a difference smaller than the replicate spread "
-              "is re-running the same model, not a finding.\n")
 
     # ── ceiling ──────────────────────────────────────────────────────────
     cont = ref["containment"]
