@@ -7,7 +7,9 @@ the modelling stage reads:
   work/carriage_graph.graphml   sample nodes, CDS nodes, carriage edges
   work/metadata.csv             Isolate, ST, one column per drug (S/I/R)
   work/sample_isolate.csv       isolate -> sample_accession
-  work/{train,val,test}_sample_accessions_<AB>.json
+  work/{train,test}_sample_accessions_<AB>.json   (train = training POOL;
+                                the modelling stage carves validation from
+                                it per seed, by sequence type)
 
 Drug columns are detected the same way the modelling code detects them: a
 column is a drug if every non-empty value is one of S, I, R. That rule is
@@ -26,7 +28,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from amrchannel.graphml import write_carriage_graphml   # noqa: E402
-from amrchannel.splits import split_by_st, read_split_file  # noqa: E402
+from amrchannel.splits import pool_and_test, read_split_file  # noqa: E402
 
 VALID = {"S", "I", "R"}
 
@@ -57,10 +59,17 @@ def main(argv=None) -> int:
                     help="a drug column needs this many observed phenotypes")
     ap.add_argument("--test-list", default=None,
                     help="JSON list of held-out sample ids; strongly preferred "
-                         "over letting the split be redrawn")
-    ap.add_argument("--test-frac", type=float, default=0.20)
-    ap.add_argument("--val-frac", type=float, default=0.20)
-    ap.add_argument("--seed", type=int, default=0)
+                         "over letting the split be redrawn. The study's list "
+                         "is data/splits/test_sample_accessions_CIP.json")
+    ap.add_argument("--train-list", default=None,
+                    help="JSON list of the training POOL (train + validation). "
+                         "With --test-list, both are used verbatim. The "
+                         "study's list is "
+                         "data/splits/train_sample_accessions_CIP.json")
+    ap.add_argument("--test-frac", type=float, default=0.20,
+                    help="only when no --test-list is given")
+    ap.add_argument("--seed", type=int, default=0,
+                    help="only when no --test-list is given")
     a = ap.parse_args(argv)
 
     with open(a.metadata, newline="", encoding="utf-8-sig") as fh:
@@ -153,24 +162,31 @@ def main(argv=None) -> int:
         keep, sorted(cds_seen),
         ((s, c, n) for s, c, n in carriage if s in keep_set))
 
-    held = read_split_file(a.test_list) if a.test_list else None
-    splits = split_by_st(keep, st_of, test_frac=a.test_frac,
-                         val_frac_of_train=a.val_frac, seed=a.seed,
-                         held_out=held)
-    for name in ("train", "val", "test"):
+    splits = pool_and_test(
+        keep, st_of, test_frac=a.test_frac, seed=a.seed,
+        train_list=read_split_file(a.train_list) if a.train_list else None,
+        test_list=read_split_file(a.test_list) if a.test_list else None)
+    for name in ("train", "test"):
         p = os.path.join(a.work_dir,
                          f"{name}_sample_accessions_{a.antibiotic}.json")
         with open(p, "w") as fh:
             json.dump(sorted(splits[name]), fh, indent=1)
+    # a stale validation list from an older version of this stage would be
+    # misleading: the modelling stage never read it
+    _stale = os.path.join(a.work_dir, f"val_sample_accessions_{a.antibiotic}.json")
+    if os.path.exists(_stale):
+        os.remove(_stale)
 
     with open(os.path.join(a.work_dir, "stage05_summary.json"), "w") as fh:
         json.dump({"n_samples": len(keep), "n_ST": n_st, "drugs": drugs,
                    "n_cds_nodes": len(cds_seen),
                    "n_carriage_edges": sum(1 for s, _, _ in carriage
                                            if s in keep_set),
-                   "n_train": len(splits["train"]), "n_val": len(splits["val"]),
+                   "n_train_pool": len(splits["train"]),
                    "n_test": len(splits["test"]),
+                   "n_unassigned": len(splits["unassigned"]),
                    "test_list_supplied": bool(a.test_list),
+                   "train_list_supplied": bool(a.train_list),
                    "dropped_no_metadata": len(only_graph)}, fh, indent=1)
     return 0
 
