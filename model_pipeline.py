@@ -1866,6 +1866,16 @@ def classify(name):
 #   Type = STRESS / Subtype = BIOCIDE → không liên quan 12 kháng sinh → nền.
 amr_tab = pd.read_csv(amrfinder_tsv, sep="\t", dtype=str).fillna("")
 amr_tab.columns = [c.strip() for c in amr_tab.columns]
+# AMRFinderPlus 4.0 đổi tên cột ('Type' → 'Element type', 'Subtype' → 'Element
+# subtype', 'Gene symbol' → 'Element symbol'). Đưa về tên mà đoạn dưới đọc.
+# Thiếu bước này thì với AMRFinderPlus ≥ 4.0 không dòng nào được nhận là AMR
+# hay POINT: không nút POINT::, kênh cơ chế gần như rỗng, mà không có lỗi nào.
+# File định dạng cũ (như của lần chạy nghiên cứu) đi qua không đổi.
+_AMRF_ALIASES = {"Element type": "Type", "Element subtype": "Subtype",
+                 "Protein identifier": "Protein id"}
+amr_tab = amr_tab.rename(columns={k: v for k, v in _AMRF_ALIASES.items()
+                                  if k in amr_tab.columns
+                                  and v not in amr_tab.columns})
 _pid = "Protein id" if "Protein id" in amr_tab.columns else amr_tab.columns[0]
 _sym = "Element symbol" if "Element symbol" in amr_tab.columns else "Gene symbol"
 
