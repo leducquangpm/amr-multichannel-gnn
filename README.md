@@ -31,8 +31,8 @@ make test      # ~2 minutes, 40 toy genomes, no external tools, no real data
 | 02 | `stages/stage02_cluster_families.py` | PanTA output + `locus_map.tsv` | `clusters_to_seqhashes.json` |
 | 03 | `stages/stage03_annotate_amr.py` | `proteins.faa` | `amrfinder_output.tsv` |
 | 04 | `stages/stage04_features.py` | `sequences.json` | `node_vectors.json`, `vectorizer.joblib` |
-| 05 | `stages/stage05_assemble.py` | all of the above + metadata | graph, metadata, splits |
-| 06 | `model_pipeline.py` | stage 05 artifacts | ~23 result tables per arm |
+| 05 | `stages/stage05_assemble.py` | all of the above + metadata | graph, metadata, training pool and test list |
+| 06 | `model_pipeline.py` | stage 05 artifacts + `rules/channel_rules.csv` | ~25 result tables per arm |
 | 07 | `stages/stage07_report.py` | result tables | `report.md`, `report_tables/` |
 
 Stages are idempotent and write a `stageNN_summary.json`, so a finished
@@ -114,24 +114,54 @@ amrfinder -u          # download the AMRFinderPlus database
 channels are indexed by. **Set `annotate.organism`**: without it AMRFinderPlus
 reports acquired genes only, so the target-alteration channel stays empty and
 no `POINT::` nodes exist — the model still trains and still reports an
-accuracy, which is what makes this failure worth naming.
+accuracy, which is what makes this failure worth naming. Both the pre-4.0
+column names (`Type`, `Subtype`) and the 4.x names (`Element type`,
+`Element subtype`) are read; `make test` fails if the planted point mutations
+do not become `POINT::` nodes.
+
+### The channel rule table
+
+`rules/channel_rules.csv` maps a normalised gene name to a mechanism channel,
+an evidence mode (presence, mutation, absence, expression, intrinsic) and the
+CARD drug classes it acts on. It is the table of the paper (56 rules; the
+`group` column is for reading only). The first rule that matches wins, so
+narrow rules come before broad ones. The modelling stage reads it at run time
+(`--rules`, or `rules:` in the config), validates every row, and records the
+file's SHA-256 in `r4_run_config` and the rules themselves in
+`r3_channel_rules.csv`. Edit a copy rather than the original if you want to
+test another rule set.
+
+### Training pool, validation and test
+
+Stage 05 writes two lists: the training **pool** and the **test** set. The
+modelling stage carves the validation set out of the pool for every seed, by
+sequence type (one fifth of the pool's STs), so each seed sees a different
+validation split and training and validation never share an ST. The paper's
+lists are in `data/splits/` and are the default in `config.example.yaml`; see
+`data/splits/README.md`.
 
 ---
 
 ## Reading the report
 
-`results/report.md` has eight sections. Three of them are there to stop the
-others being over-read:
+`results/report.md` has eight sections. Four parts of it are there to stop
+the rest being over-read:
 
 - **§3 "Is the lineage floor a disguised resistome model?"** re-runs the
   nearest-neighbour baseline with the annotated resistome deleted. If the floor
   does not move, the baseline is a lineage matcher and the model's margin is
   measured against lineage. If it drops, quote the margin over the
   resistome-free floor.
-- **§6 replicate floor** repeats one configuration unchanged. Any difference
-  smaller than that spread is re-running the same model, not a finding. The
-  report also prints the p-value floor: with five seeds an exact sign-flip test
-  cannot go below `2/2^5 = 0.0625` however clean the split.
+- **§3 "Flat reference"** is gradient boosting (XGBoost) on the same
+  presence/absence matrix, with and without the resistome, tuned and
+  thresholded on the same validation split and paired with the model by seed.
+  It is a reference, not a floor: it says whether a flat model reaches the same
+  accuracy without the typed decomposition.
+- **§6 comparison between runs** gives the single-channel ablation and the
+  bidirectional encoder against the main model, paired by seed, including the
+  rank of the drug-by-channel profile matrix. With five seeds an exact
+  sign-flip test cannot go below `2/2^5 = 0.0625` however clean the split, and
+  the report prints that floor.
 - **§7 co-occurrence ceiling** lists determinant pairs whose carrier sets are
   nested. Inside such a block no attribution method separates the members from
   observational data; a ranking there is one entry, not a winner.
@@ -144,32 +174,49 @@ seed list — the report checks and says so if they do not.
 
 ## Reproducing the study
 
-The published numbers come from seven runs that differ in one switch each. They
-are the `arms:` block in `config.example.yaml`: three identical replicates of
-the default (which give the replicate floor), the two representation arms, the
-single-channel ablation, and the `family_updown` arm that adds the
-`cds → family → cds` message path. Use the same seed list for all seven.
+The paper reports three configurations, the `arms:` block of
+`config.example.yaml`, run with the same five seeds:
 
-`model_pipeline.py` is a **generated file**: `tools_make_model_pipeline.py`
-flattens the study notebook into one script, so the modelling code published
-here is the code that produced the published numbers rather than a
-reimplementation. It applies exactly three documented changes, all of them
-making the study code tolerate inputs the study did not have:
+| arm | switch | what it is in the paper |
+|---|---|---|
+| `default` | — | the model, all tables and audits |
+| `single_channel` | `channel_mode: single` | the ablation with one undifferentiated carriage relation |
+| `family_updown` | `family_mode: updown` | the bidirectional encoder option |
 
-1. the hard-coded Colab paths become command-line arguments;
-2. an empty or absent mutation-vector file is accepted (the default
-   architecture has no substitution layer, which postdates the notebook);
-3. a graph node may declare its kind, so sample identifiers need not be ENA
-   accessions — see `shims/01_node_kind.{old,new}`.
+Use the paper's training pool and test list (`data/splits/`, already set in
+`config.example.yaml`), PanTA families, AMRFinderPlus with
+`--organism Escherichia`, and `xgboost` installed. Result files carry the tag
+`main`, `main_1ch` or `main_famupdown` (the study's own files are tagged
+`none`, after a switch that no longer exists).
 
-Regenerate with:
+### Where `model_pipeline.py` comes from
 
-```bash
-python tools_make_model_pipeline.py --notebook AmrChannelGNN.ipynb \
-                                    --out model_pipeline.py
-```
+It is the study notebook
+`AmrChannelGNN_run1_default_rep1_v2_gbm_patched.ipynb`, flattened into one
+script and then trimmed to what the paper and the talk report; the git history
+keeps the untrimmed flattening (`Regenerate model_pipeline.py ...`). Compared with
+the notebook:
 
----
+1. the Colab paths are command-line arguments, and a graph node may declare its
+   kind, so sample identifiers need not be ENA accessions;
+2. the channel rule table is read from `rules/channel_rules.csv` instead of
+   being written in the code (the 56 rules are identical);
+3. options and experiments the paper does not report are removed: the
+   mutation-node encoder layer, the alternative point-mutation poolings, the
+   graph-filter sensitivity switches and the superseded `::absent`
+   construction, the background-drop control, the alternative policies for
+   intermediate (I) calls, the feature-separability table, the
+   explainable-ceiling print-out, and the notebook's cell for comparing two
+   runs (stage 07 makes that comparison);
+4. the GBM baseline uses XGBoost only, and no longer falls back to GNN numbers
+   written into the code when the seed loop has not run;
+5. AMRFinderPlus 4.x column names are understood, and `r2_annotation_as_used`
+   writes the element symbol rather than a Python tuple.
+
+The model and its training loop (cells 2–3b) are unchanged. On the synthetic
+fixture, every table the trimmed script keeps has the same values as the
+untrimmed script's; only columns and rows describing removed options are gone.
+That check is plumbing, not science: the fixture is 40 toy genomes.
 
 ## What this pipeline does not do
 
@@ -184,9 +231,9 @@ python tools_make_model_pipeline.py --notebook AmrChannelGNN.ipynb \
   baselines and the ST-disjoint validation split are both vacuous, and stage 05
   says so.
 - **It does not do lineage-held-out evaluation.** Validation is ST-disjoint from
-  training, which removes the leak that decides when training stops. That is
-  not the same as a lineage-held-out test set, and the report does not claim it
-  is.
+  training, which removes the leak that decides when training stops. The
+  paper's test set is not ST-disjoint, so the report gives the margin over a
+  lineage floor measured on the same split rather than accuracy alone.
 - **It does not settle "mechanism or clonal background?"** It makes the question
   measurable on one cohort. The two principal read-outs are uncorrelated across
   drugs, which is why the report prints both and refuses to combine them into a
@@ -198,9 +245,10 @@ python tools_make_model_pipeline.py --notebook AmrChannelGNN.ipynb \
 amrchannel/       library: seqhash, GFF parsing, features, PanTA reader and
                   clustering fallbacks, annotation checks, splits, graph writing
 stages/           one script per stage, each runnable on its own
-shims/            the three documented edits applied to the study notebook
+rules/            channel_rules.csv, the channel rule table of the paper
+data/splits/      the paper's training pool and test list
 tests/            synthetic fixture, AMRFinderPlus and PanTA stubs, end-to-end
                   test
-model_pipeline.py generated; modelling, read-outs, result tables
+model_pipeline.py modelling, baselines, audits, result tables
 run_all.py        config-driven orchestration
 ```

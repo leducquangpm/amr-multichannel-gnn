@@ -59,7 +59,6 @@ def build_commands(c):
                         "--st-col", c.get("st_col", "ST"),
                         "--antibiotic", c.get("antibiotic", "CIP"),
                         "--test-frac", str(sp.get("test_frac", 0.20)),
-                        "--val-frac", str(sp.get("val_frac", 0.20)),
                         "--seed", str(sp.get("seed", 0))],
     }
     if cl.get("panta_dir"):
@@ -73,8 +72,16 @@ def build_commands(c):
         cmds["03_annotate_amr"] += ["--existing", an["existing_tsv"]]
     if sp.get("test_list"):
         cmds["05_assemble"] += ["--test-list", sp["test_list"]]
+    if sp.get("train_list"):
+        cmds["05_assemble"] += ["--train-list", sp["train_list"]]
 
     arms = c.get("arms") or [{"name": "default"}]
+    for arm in arms:
+        extra = set(arm) - {"name", "channel_mode", "family_mode"}
+        if extra:
+            sys.exit(f"arm {arm.get('name')!r}: unknown key(s) {sorted(extra)}. "
+                     f"An arm sets only channel_mode and family_mode; the "
+                     f"point_pooling and mutation_mode options were removed.")
     cmds["06_model"] = []
     for arm in arms:
         out = os.path.join(res, arm["name"])
@@ -86,10 +93,9 @@ def build_commands(c):
              "--epochs", str(mo.get("epochs", 2000)),
              "--patience", str(mo.get("patience", 400)),
              "--bootstrap", str(mo.get("bootstrap", 2000)),
-             "--point-pooling", arm.get("point_pooling", "pooled"),
              "--channel-mode", arm.get("channel_mode", "mechanism"),
-             "--mutation-mode", arm.get("mutation_mode", "none"),
-             "--family-mode", arm.get("family_mode", "down")])
+             "--family-mode", arm.get("family_mode", "down")]
+            + (["--rules", c["rules"]] if c.get("rules") else []))
     cmds["07_report"] = [py, S("07_report"), "--out",
                          os.path.join(res, "report.md"), "--results"] + \
         [os.path.join(res, a["name"]) for a in arms]

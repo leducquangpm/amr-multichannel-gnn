@@ -93,6 +93,21 @@ def main():
     n_csv = len([f for f in os.listdir(arm) if f.endswith(".csv")])
     if n_csv < 10:
         sys.exit(f"FAILED: modelling stage wrote only {n_csv} tables")
+    # The planted determinants must reach the graph as pseudo-alleles: two
+    # curated substitutions (POINT::) and one lost porin (::absent). Zero here
+    # means the annotation was read but not understood — e.g. AMRFinderPlus
+    # 4.x column names — and every mechanism read-out would measure nothing.
+    import csv, glob
+    pn = glob.glob(os.path.join(arm, "t3_pseudo_nodes_*.csv"))
+    row = next(csv.DictReader(open(pn[0], encoding="utf-8-sig"))) if pn else {}
+    if int(row.get("n_point_nodes") or 0) < 2:
+        sys.exit(f"FAILED: expected 2 POINT:: nodes, got "
+                 f"{row.get('n_point_nodes')}")
+    if int(row.get("n_absent_nodes") or 0) < 1:
+        sys.exit(f"FAILED: expected an ompC::absent node, got "
+                 f"{row.get('n_absent_nodes')}")
+    if not glob.glob(os.path.join(arm, "t6c_baseline_gbm_perdrug_*.csv")):
+        sys.exit("FAILED: the GBM baseline table t6c was not written")
 
     run([PY, os.path.join(ROOT, "stages", "stage07_report.py"),
          "--results", arm, "--out", os.path.join(res, "report.md")])

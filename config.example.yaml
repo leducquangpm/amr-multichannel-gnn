@@ -54,13 +54,20 @@ features:
   max_df_frac: 0.99
   seed: 0
 
+# Channel rule table: regex on the normalised gene name -> channel, evidence
+# mode, CARD drug classes. Order matters (first match wins). Leave unset to
+# use the table of the paper, rules/channel_rules.csv.
+# rules: rules/channel_rules.csv
+
 split:
-  test_list: null             # JSON list of held-out ids. Supply one if you
-                              # have it: a redrawn test set is not the test set
-                              # your earlier numbers were measured on.
-  test_frac: 0.20
-  val_frac: 0.20
-  seed: 0
+  # The paper's lists (see data/splits/README.md). The train list is the
+  # training POOL: the modelling stage carves validation out of it per seed,
+  # by sequence type. Set both to null to draw a new, ST-disjoint test set —
+  # a different evaluation from the paper's.
+  train_list: data/splits/train_sample_accessions_CIP.json
+  test_list:  data/splits/test_sample_accessions_CIP.json
+  test_frac: 0.20             # only used when test_list is null
+  seed: 0                     # only used when test_list is null
 
 model:
   seeds: [0, 1, 2, 3, 4]
@@ -68,17 +75,13 @@ model:
   patience: 400
   bootstrap: 2000
 
-# One entry per configuration to run. All arms must share the seed list: the
-# comparisons in the report are paired by seed.
+# The three configurations the paper reports. All arms must share the seed
+# list: the comparisons in the report are paired by seed, against the first.
 arms:
-  - {name: default,        point_pooling: pooled,     channel_mode: mechanism}
-  - {name: rep2,           point_pooling: pooled,     channel_mode: mechanism}
-  - {name: rep3,           point_pooling: pooled,     channel_mode: mechanism}
-  - {name: pooled_one,     point_pooling: pooled_one, channel_mode: mechanism}
-  - {name: allele,         point_pooling: allele,     channel_mode: mechanism}
-  - {name: single_channel, point_pooling: pooled,     channel_mode: single}
-  # family_mode: updown adds cds -> gene_family, giving a two-hop
-  # allele -> family -> allele path. With the default 'down' the only
-  # encoder relation gives each CDS exactly one neighbour, so GATv2's
-  # softmax runs over one element and attention is the identity.
-  - {name: family_updown,  point_pooling: pooled,     channel_mode: mechanism, family_mode: updown}
+  - {name: default,        channel_mode: mechanism, family_mode: down}
+  # ablation: the seven mechanism channels folded into one carriage relation
+  - {name: single_channel, channel_mode: single,    family_mode: down}
+  # bidirectional encoder: adds cds -> gene_family, a two-hop
+  # allele -> family -> allele path. With 'down' each CDS has exactly one
+  # neighbour, so GATv2's softmax runs over one element.
+  - {name: family_updown,  channel_mode: mechanism, family_mode: updown}

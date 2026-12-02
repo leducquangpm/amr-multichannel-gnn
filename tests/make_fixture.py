@@ -38,6 +38,11 @@ def main():
     gyrA_mut = mutate(gyrA, rng, 1)            # the resistant allele
     blaX = gene(rng, 150)                      # acquired determinant
     decoy = gene(rng, 140)                     # lineage marker, no mechanism
+    # Drawn from a second generator so the genes above stay byte-identical.
+    rng2 = random.Random(a.seed + 1)
+    parC = gene(rng2, 180)                     # second curated substitution,
+    parC_mut = mutate(parC, rng2, 1)           # nested inside gyrA's carriers
+    ompC = gene(rng2, 160)                     # porin: resistance by ABSENCE
 
     meta_rows, n_res = [], 0
     for i in range(a.n_samples):
@@ -51,6 +56,9 @@ def main():
             feats["blaX"] = blaX
         if st in ("ST1", "ST2"):               # decoy tracks lineage only
             feats["decoy"] = decoy
+        feats["parC"] = parC_mut if (resistant and i % 9 != 0) else parC
+        if i % 5 != 0:                         # 8 of 40 genomes lose ompC
+            feats["ompC"] = ompC
         for k in list(feats):
             if k.startswith("core") and rng.random() < 0.25:
                 feats[k] = mutate(feats[k], rng, 1)
@@ -84,9 +92,10 @@ def main():
     # ids exist, since the ids are hashes of the sequences produced above.
     with open(os.path.join(a.out, "fixture_truth.json"), "w") as fh:
         json.dump({"gyrA_resistant_allele": gyrA_mut, "gyrA_wt": gyrA,
-                   "blaX": blaX, "decoy": decoy}, fh)
+                   "blaX": blaX, "decoy": decoy,
+                   "parC_resistant_allele": parC_mut}, fh)
     print(f"fixture: {a.n_samples} genomes, {n_res} resistant, "
-          f"{len(core) + 3} distinct genes -> {a.out}")
+          f"{len(core) + 5} distinct genes -> {a.out}")
 
 if __name__ == "__main__":
     main()

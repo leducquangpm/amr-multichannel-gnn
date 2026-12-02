@@ -15,6 +15,11 @@ PyYAML>=6.0
 torch>=2.1
 torch_geometric>=2.4
 
+# Gradient-boosting reference baseline (cell 4g1b). The paper's GBM column is
+# XGBoost (tree_method="hist"); the modelling stage refuses to substitute
+# another library, and writes the exact version to r4_run_config (GBM_BACKEND).
+xgboost>=2.0
+
 # External tools, NOT pip-installable — install with conda/mamba:
 #   mmseqs2                  gene-family clustering (stage 02)
 #   ncbi-amrfinderplus       resistance annotation (stage 03), then: amrfinder -u

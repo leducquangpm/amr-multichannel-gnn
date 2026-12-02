@@ -39,6 +39,9 @@ def main():
             rows.append((cid, "gyrA_S83L" if is_mut else "gyrA", "AMR",
                          "POINT" if is_mut else "AMR",
                          "QUINOLONE", "CIPROFLOXACIN"))
+        elif gene == "parC" and dna == truth.get("parC_resistant_allele"):
+            rows.append((cid, "parC_S80I", "AMR", "POINT",
+                         "QUINOLONE", "CIPROFLOXACIN"))
         elif gene == "blaX":
             rows.append((cid, "blaTEM-1", "AMR", "AMR", "BETA-LACTAM",
                          "AMPICILLIN"))
