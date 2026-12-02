@@ -287,6 +287,18 @@ def run_tag():
         t += "_1ch"
     if g.get("FAMILY_MODE", "down") != "down":
         t += "_fam" + str(g["FAMILY_MODE"])
+    # v2: công tắc bộ lọc 4c2 và nút ::absent. Giá trị mặc định KHÔNG thêm gì
+    # vào thẻ, nên thẻ của nhánh mặc định vẫn là 'none' — vì vậy lần chạy v2
+    # phải ghi vào thư mục KHÁC lần chạy cũ (make_runs_v2 lo việc đó), và cấu
+    # hình ghi kèm có thêm các khoá này để phép so ghép cặp phân biệt được.
+    if g.get("ABSENT_CARRIERS", "raw") != "raw":
+        t += "_abs" + str(g["ABSENT_CARRIERS"])
+    if g.get("CORE_FAMILY_FILTER", True) is False:
+        t += "_nocore"
+    if g.get("CORE_RESCUE"):
+        t += "_rescue"
+    if g.get("REQUIRE_FAMILY"):
+        t += "_famonly"
     if g.get("DROP_BACKGROUND"):
         t += "_drop"
     if g.get("TOPK") not in (None, 64):
@@ -724,7 +736,13 @@ def train_model(model, data, train_mask, val_mask, drugs=None,
     Còn TĂNG ⇒ còn đang học, đừng dừng.
     """
     y = data["sample"].y
-    cw = class_weights(y, y.size(1), device=y.device)
+    # SỬA RÒ RỈ (phản biện 2: "filters may have been built on all isolates").
+    # Bản cũ truyền `y` ĐẦY ĐỦ, nên tần suất lớp của val và test đi vào hàm
+    # mất mát. Đây không phải rò rỉ nhãn từng mẫu, nhưng vẫn là một đại lượng
+    # được khớp trên dữ liệu held-out — và nó làm cho câu bài báo cần nói được
+    # ("no phenotype label outside the training split enters any fitted
+    # quantity") trở thành SAI. Một dòng này là điều kiện để viết câu đó.
+    cw = class_weights(y[train_mask], y.size(1), device=y.device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     best, best_state, bad, hist = float("inf"), None, 0, []
 
@@ -1314,6 +1332,43 @@ except Exception as e:
     print(f"! không đọc được {amrfinder_tsv}: {e}")
     print("  → không có allele nào được miễn lọc\n")
 
+# ── v2: BỘ LỌC NÀY CÒN CẦN KHÔNG, VÀ CẦN PHẦN NÀO ──────────────────────────
+# Chú thích ở đầu cell viết cho đồ thị cũ (14,26 triệu cạnh). Với
+# sample_seqhash_graph.graphml (7,80 triệu cạnh, chỉ CDS có cụm) thì forward
+# full-batch KHÔNG lọc gì cũng chỉ ~3,2 GB theo công thức ước tính ở cuối cell
+# này (T4 có 16 GB) — bộ nhớ không còn là lý do. Bốn phần
+# của bộ lọc giờ phải đứng bằng lý do khoa học của riêng chúng:
+#   MIN_PREV            GIỮ. 291.155/384.838 CDS của đồ thị mới (76%) chỉ có
+#                       1–4 mẫu. Allele như vậy không ước lượng được gì và là
+#                       định danh của từng mẫu (học thuộc lòng).
+#                       NHƯNG nó tạo ra "mất gene giả" nếu nút ::absent tính trên
+#                       đồ thị ĐÃ lọc — đó là lỗi ::absent, sửa ở 4d2.
+#   MAX_PREV_FRAC       THỪA khi đã có lọc mức họ: allele > 95% mẫu thì họ của nó
+#                       cũng > 95%. Giữ cho vô hại (354 CDS, cột hằng số).
+#   CORE_FAMILY_FILTER  LỰA CHỌN MÔ HÌNH, không phải vệ sinh dữ liệu. Nó quyết
+#                       định cả đầu vào của mô hình LẪN đường cơ sở dòng C/D2
+#                       (full_presence chụp SAU bộ lọc): bỏ họ lõi = bỏ biến dị
+#                       allele của gen lõi, tức thông tin kiểu cgMLST. Giữ, nói
+#                       rõ trong bài, và đo độ nhạy bằng nhánh False.
+#   CORE_RESCUE         BỎ (mặc định False). Mục đích cũ — giữ gyrA/parC — giờ do
+#                       miễn lọc AMRFinder + nút POINT:: đảm nhận. Nó còn phụ thuộc
+#                       im lặng vào tầng mutation trong graphml: đồ thị mới không
+#                       có tầng đó nên ngoại lệ tắt, và 36.000 allele lõi biến mất
+#                       mà không ai định bỏ — nguồn gây nhiễu của lần so hai đồ thị.
+CORE_FAMILY_FILTER = True    # bỏ allele thuộc họ có mặt ở > MAX_PREV_FAM_FRAC mẫu
+CORE_RESCUE        = False   # tha allele họ lõi mang đột biến đa hình (cần cạnh
+                             # cds→mutation trong graphml; đồ thị mới không có)
+REQUIRE_FAMILY     = False   # chỉ giữ CDS thuộc một cụm (trừ allele AMRFinder).
+                             # True + graphml CŨ + CORE_RESCUE=False = tách riêng
+                             # tác động của việc "bỏ CDS không có cụm"
+ABSENT_CARRIERS    = "raw"   # "raw": nút ::absent tính trên đồ thị CHƯA lọc (đúng)
+                             # "filtered": hành vi cũ, CHỈ để tái lập số cũ
+if ABSENT_CARRIERS not in ("raw", "filtered"):
+    raise ValueError("ABSENT_CARRIERS phải là 'raw' hoặc 'filtered'")
+for _k in ("CORE_FAMILY_FILTER", "CORE_RESCUE", "REQUIRE_FAMILY"):
+    if not isinstance(globals()[_k], bool):
+        raise ValueError(f"{_k} phải là True/False")
+
 MIN_PREV          = 5     # bỏ cds có mặt ở dưới 5 mẫu (trừ allele AMRFinder)
 MAX_PREV_FRAC     = 0.95  # bỏ cds (allele) có mặt ở trên 95% mẫu
 MAX_PREV_FAM_FRAC = 0.95  # bỏ allele thuộc HỌ có mặt ở trên 95% mẫu — trừ khi
@@ -1376,32 +1431,59 @@ informative_mut = {m for m, ss in mut_samp.items()
 print(f"\nđột biến có sức phân biệt ({MUT_MIN_PREV} ≤ số mẫu ≤ "
       f"{MUT_MAX_PREV_FRAC:.0%}): {len(informative_mut):,} / {len(mut_samp):,}")
 
-fam_prev = collections.defaultdict(set)
+# ── v2: ẢNH CHỤP THÔ "AI MANG HỌ NÀO", TRƯỚC MỌI BỘ LỌC ──────────────────
+# Đây là nguồn DUY NHẤT cho nút <gene>::absent ở cell 4d2. Bản cũ lấy tập mang
+# ở cell 4d, tức SAU bộ lọc này, nên mẫu chỉ mang allele hiếm hoặc allele của
+# họ lõi bị đếm là "mất gene". Chụp ở đây thì nút ::absent không còn phụ thuộc
+# vào MIN_PREV, bộ lọc lõi, hay graphml nào được dùng.
+fam_carriers_raw = collections.defaultdict(set)
 for s, c, _ in sample_cds:
     f = fam_of.get(c)
     if f is not None:
-        fam_prev[f].add(s)
-core_fams = {f for f, ss in fam_prev.items() if len(ss) > MAX_PREV_FAM_FRAC * n_s}
-mutated_cds = {c for c, m in cds_mutation if m in informative_mut}
+        fam_carriers_raw[f].add(s)
+fam_carriers_raw = dict(fam_carriers_raw)
+# vector đại diện của MỌI họ, trước khi cuối cell tỉa họ không còn allele
+families_raw, family_feat_raw = list(families), family_feat
+fam_prev = fam_carriers_raw          # cùng một thứ; giữ tên cũ cho đoạn dưới
 
-drop_core = {c for c in cds
-             if fam_of.get(c) in core_fams and c not in mutated_cds}
-rescued = sum(1 for c in cds
-              if fam_of.get(c) in core_fams and c in mutated_cds)
-print(f"\nlọc mức HỌ (> {MAX_PREV_FAM_FRAC:.0%} mẫu = gen lõi):")
+core_fams = ({f for f, ss in fam_prev.items() if len(ss) > MAX_PREV_FAM_FRAC * n_s}
+             if CORE_FAMILY_FILTER else set())
+mutated_cds = ({c for c, m in cds_mutation if m in informative_mut}
+               if CORE_RESCUE else set())
+if CORE_RESCUE and not cds_mutation:
+    print("  ! CORE_RESCUE=True nhưng graphml KHÔNG có cạnh cds→mutation: ngoại")
+    print("    lệ không tha được allele nào. (Đây đúng là chuyện đã xảy ra IM LẶNG")
+    print("    với sample_seqhash_graph.graphml ở lần chạy trước.)")
+
+_in_core = {c for c in cds if fam_of.get(c) in core_fams}
+drop_core = _in_core - mutated_cds
+rescued = len(_in_core & mutated_cds)
+print(f"\nlọc mức HỌ (> {MAX_PREV_FAM_FRAC:.0%} mẫu = gen lõi): "
+      f"CORE_FAMILY_FILTER={CORE_FAMILY_FILTER} · CORE_RESCUE={CORE_RESCUE}")
 print(f"  họ lõi                     {len(core_fams):>10,} / {len(fam_prev):,}")
 print(f"  allele bị bỏ vì thuộc họ lõi {len(drop_core):>10,}")
-print(f"  allele tha vì có đột biến đa hình {rescued:>10,}  ← gyrA/parC/rpoB ở đây")
+print(f"  allele tha vì có đột biến đa hình {rescued:>10,}")
+if not CORE_FAMILY_FILTER:
+    print("  (tắt lọc lõi: biến dị allele của gen lõi — thông tin kiểu cgMLST —")
+    print("   vào cả mô hình lẫn đường cơ sở kNN C/D2)")
 if rescued > 3 * max(len(drop_core), 1):
     print("  ! Ngoại lệ vẫn đang tha nhiều hơn số bị bỏ — siết MUT_MAX_PREV_FRAC")
     print("    xuống (0.30, 0.20) hoặc nâng MUT_MIN_PREV lên rồi chạy lại cell này.")
 
-keep = {c for c, v in zip(cds, pv)
-        if (MIN_PREV <= v <= MAX_PREV_FRAC * n_s and c not in drop_core)
-        or c in _amr_ids}                      # ← miễn lọc
-_saved = sum(1 for c, v in zip(cds, pv)
-             if c in _amr_ids
-             and not (MIN_PREV <= v <= MAX_PREV_FRAC * n_s and c not in drop_core))
+_nofam = {c for c in cds if c not in fam_of} if REQUIRE_FAMILY else set()
+
+def _passes(c, v):
+    return (MIN_PREV <= v <= MAX_PREV_FRAC * n_s and c not in drop_core
+            and c not in _nofam)
+
+keep = {c for c, v in zip(cds, pv) if _passes(c, v) or c in _amr_ids}  # ← miễn lọc
+_saved = sum(1 for c, v in zip(cds, pv) if c in _amr_ids and not _passes(c, v))
+if REQUIRE_FAMILY:
+    _n_nofam_cut = sum(1 for c, v in zip(cds, pv)
+                       if c in _nofam and c not in _amr_ids
+                       and MIN_PREV <= v <= MAX_PREV_FRAC * n_s)
+    print(f"  REQUIRE_FAMILY: bỏ thêm {_n_nofam_cut:,} CDS không thuộc cụm nào "
+          f"(lẽ ra qua được ngưỡng độ phổ biến)")
 print(f"  allele AMRFinder được giữ lại nhờ miễn lọc: {_saved:,}")
 kidx = [i for i, c in enumerate(cds) if c in keep]
 n_cds_before, n_edge_before = len(cds), len(sample_cds)
@@ -1596,6 +1678,7 @@ emit_csv("t2_graph_filter", [
 
 del prev, pv, keep, kidx, cds_set, mdeg, keep_m, midx, used_f, fidx
 del fam_prev, core_fams, mutated_cds, drop_core, cds_of_mut, samples_of_cds
+del _in_core, _nofam       # fam_carriers_raw, family_feat_raw: cell 4d2 dùng rồi xoá
 gc.collect()
 
 # ----------------------------------------------------------------------
@@ -2060,6 +2143,11 @@ del _deg, _med, _big
 # bảng xếp hạng gene đáng tin. Nếu nó sập về mức đường cơ sở A thì tất cả nằm
 # ở nền, và mọi diễn giải nhân quả phải rút lại.
 
+# ── v2: ẢNH CHỤP NÀY KHÔNG CÒN LÀ NGUỒN CỦA NÚT ::absent ─────────────────
+# Nó chụp SAU bộ lọc 4c2, nên "không mang" ở đây gồm cả mẫu chỉ mang allele đã
+# bị lọc. Nút ::absent giờ lấy từ `fam_carriers_raw` (cell 4c2). Biến này chỉ
+# còn dùng cho ABSENT_CARRIERS="filtered" (tái lập số cũ) và cho cột đối chiếu
+# n_absent_postfilter của bảng t3b.
 # ── CHỤP ẢNH "AI MANG HỌ NÀO" TRƯỚC KHI XOÁ CẠNH ──────────────────────────
 # BẮT BUỘC phải làm ở đây, trước DROP_BACKGROUND. Nút F::absent cần biết mẫu
 # nào KHÔNG mang một họ gene — mà muốn biết "không mang" thì phải biết "ai
@@ -2078,6 +2166,9 @@ for _s, _c, _w in sample_cds:
 # `data` sau khi DROP_BACKGROUND đã cắt 99,9% cạnh thì nó biến thành kNN trên
 # hồ sơ GENE KHÁNG THUỐC — đối chứng hoàn toàn khác và mạnh hơn hẳn.
 # Đo được: 0.681 (đúng) so với 0.782 (đã nhiễm); Jaccard 0.526 so với 0.852.
+# v2: ảnh chụp này nằm SAU bộ lọc 4c2 — C/D2 thấy đúng tập allele mô hình thấy.
+# Với CORE_FAMILY_FILTER=False chúng thấy cả allele gen lõi (≈ cgMLST), tức một
+# đường cơ sở dòng MẠNH hơn; đọc biên của nhánh đó theo đúng nghĩa này.
 _si = {s_: i for i, s_ in enumerate(samples)}
 _ci = {c_: i for i, c_ in enumerate(cds)}
 _pair = [(_si[s_], _ci[c_]) for s_, c_, _w in sample_cds
@@ -2125,9 +2216,10 @@ if DROP_BACKGROUND:
 #                       chính là giả thuyết đột biến→allele: mọi allele mang
 #                       gyrA_S83L dùng CHUNG một nút, nên sức mạnh thống kê
 #                       được gộp lại thay vì tán ra 47 allele riêng lẻ.
-#   F::absent           cho gene kiểu 'absence' — nối tới mẫu nào KHÔNG mang họ
-#                       đó. Biến MẤT GENE thành một sự CÓ MẶT, để phép gộp đơn
-#                       điệu không âm nhìn thấy được (ompF/ompC, nfsA/nfsB).
+#   <gene>::absent      cho gene kiểu 'absence' — nối tới mẫu KHÔNG mang CDS nào
+#                       của gene đó trong đồ thị CHƯA lọc (v2). Biến MẤT GENE
+#                       thành một sự CÓ MẶT, để phép gộp đơn điệu không âm nhìn
+#                       thấy được (ompF/ompC, nfsA/nfsB).
 # Cùng lúc, allele gốc của các họ 'mutation'/'intrinsic' bị chuyển sang kênh
 # 'background': chúng vẫn ở trong đồ thị cho encoder dùng, nhưng thôi giả vờ
 # rằng sự có mặt của chúng là bằng chứng cơ chế.
@@ -2383,33 +2475,169 @@ if by_sym:
                   "của cùng ký hiệu; copy_number đã quy đổi thành 2^k − 1)")
 
 # ── 2. nút giả cho MẤT GENE trên gene kiểu 'absence' ───────────────────────
+# v2 — SỬA LỖI ::absent. Bản cũ lấy tập mang từ `fam_carriers`, chụp ở cell 4d,
+# tức SAU bộ lọc 4c2. Nên "mẫu không mang F" thực ra là "mẫu không mang allele
+# nào CÒN SỐNG SAU LỌC của F": mẫu chỉ mang một allele hiếm (< MIN_PREV mẫu)
+# hay một allele của họ lõi bị bỏ đều bị đếm là MẤT gene. Trên dữ liệu thật
+# 60–85% isolate "mất" ompC/ompF — gene porin gần như phổ quát — và số nút phụ
+# thuộc bộ lọc: 14 họ/8 nút ở đồ thị cũ, 8 họ/2 nút ở đồ thị mới, cùng bộ gen.
+#
+# Bản này:
+#   1. tập mang lấy từ `fam_carriers_raw`, chụp ở cell 4c2 TRƯỚC mọi bộ lọc;
+#   2. gộp theo GENE, không theo cụm: ompF bị tách thành `ompF` và `ompF_2`
+#      thì mẫu mang ompF_2 KHÔNG mất ompF. Khoá gene = tên cụm bỏ tiền tố
+#      `groups_` và đuôi `_<số>`; tên ghép kiểu `a~~~b` tính cho CẢ HAI gene
+#      (thận trọng: thà đếm thừa người mang còn hơn đếm thừa người mất);
+#   3. gene nào là kiểu 'absence' do QUY TẮC trên tên gene quyết định, không do
+#      allele đầu tiên còn sống (allele đó có thể là allele AMRFinder kiểu
+#      'mutation', và cả họ bị bỏ sót);
+#   4. đặc trưng = trung bình vector đại diện các cụm của gene, lấy trước khi
+#      4c2 tỉa họ — cũng không phụ thuộc bộ lọc.
+# Kiểm chứng được: nút ::absent GIỐNG HỆT NHAU dù MIN_PREV, bộ lọc lõi hay
+# DROP_BACKGROUND thế nào. Bảng t3b_absent_nodes ghi từng gene để đối chiếu.
+#
+# GIỚI HẠN — phải nói trong bài: "mất" = không có CDS nào của gene được gọi và
+# xếp vào cụm mang tên gene đó. Gene bị gián đoạn mà vẫn gọi được CDS (dịch
+# khung, IS chèn giữa) vẫn tính là CÓ. Allele phân kì bị xếp vào cụm KHÔNG tên
+# (groups_XXXX) thì mẫu đó bị tính là MẤT — khối chẩn đoán dưới đây dò trường
+# hợp này bằng cosine vector, và KHÔNG tự gộp: ompC/ompF/phoE là họ hàng xa của
+# nhau, gộp theo ngưỡng cosine có thể nhập nhầm chúng.
 all_s = set(samples)
-abs_fams = {f for f, cl in fam_cds.items()
-            if cl and cds_evidence.get(cl[0]) in ABS_MODES}
 n_abs_skip = 0
-for f in sorted(abs_fams):
-    # `fam_carriers` chụp ở cell 4d TRƯỚC khi DROP_BACKGROUND xoá cạnh. Dùng
-    # smp_of_cds ở đây là sai: với DROP_BACKGROUND=True thì cạnh của các họ này
-    # đã bị xoá, nên "không ai mang" → miss = 100% → bỏ qua IM LẶNG. Đó chính
-    # là lý do lần chạy 8 ra F::absent = 0 trong khi lần 7 ra 8.
-    have = fam_carriers.get(f, set())
-    miss = all_s - have
-    if len(miss) < MIN_PREV or len(miss) > 0.95 * len(all_s):
-        n_abs_skip += 1
-        continue                       # không ai mất, hoặc gần như ai cũng mất
-    pid = f"{f}::absent"
-    new_ids.append(pid)
-    new_rows.append(cds_feat[[cds_ix[c] for c in fam_cds[f]]].mean(0))
-    new_edges += [(s, pid, 1.0) for s in miss]
-    c0 = fam_cds[f][0]
-    # LẤY KÊNH TỪ HINT (xem chú thích ở cell 4d): allele đã bị hạ xuống nền
-    # nên cds_channel[c0] = 'background'. Không dùng hint thì nút F::absent rơi
-    # vào nền và mất sạch ý nghĩa — ompF::absent phải ở 'permeability'.
-    cds_channel[pid] = cds_channel_hint.get(c0) or cds_channel.get(c0, "absence")
-    cds_evidence[pid] = "absence"
-    cds_drugclass[pid] = cds_drugclass.get(c0, set())
-    fam_of[pid] = f
-    n_absnode += 1
+_abs_rows = []
+_GENE_PREFIX = re.compile(r"^(groups?|porin|gene|cds)_", re.I)
+_GENE_SUFFIX = re.compile(r"(_\d+)+$")
+
+def _gene_keys(fam):
+    """tên cụm -> {khoá gene (chữ thường): nhãn hiển thị}. Cụm id thuần -> {}."""
+    out = {}
+    for part in str(fam).split("~~~"):
+        lab = _GENE_SUFFIX.sub("", _GENE_PREFIX.sub("", part.strip()))
+        if lab and not _ID_ONLY.match(lab.lower()):
+            out.setdefault(lab.lower(), lab)
+    return out
+
+def _carriers_of(fams, src):
+    out = set()
+    for f in fams:
+        out |= src.get(f, set())
+    return out & all_s
+
+def _abs_drugs(dc):
+    return {d for d, cl in DRUG_CLASS.items() if cl & dc}
+
+if ABSENT_CARRIERS == "raw":
+    _clusters_of_gene = collections.defaultdict(set)
+    for f in families_raw:
+        for k in _gene_keys(f):
+            _clusters_of_gene[k].add(f)
+    _rule_of_gene = {k: classify(k) for k in _clusters_of_gene}
+    abs_fams = sorted(k for k, r in _rule_of_gene.items() if r[1] in ABS_MODES)
+    _frow = {f: i for i, f in enumerate(families_raw)}
+    _unnamed = np.array([not _gene_keys(f) for f in families_raw])
+    _fam_n = np.array([len(fam_carriers_raw.get(f, ())) for f in families_raw])
+    for k in abs_fams:
+        ch_k, _ev, dc_k = _rule_of_gene[k]
+        cl = sorted(_clusters_of_gene[k],
+                    key=lambda f: (-len(fam_carriers_raw.get(f, ())), f))
+        have = _carriers_of(cl, fam_carriers_raw)
+        miss = all_s - have
+        have_pf = _carriers_of(cl, fam_carriers)          # đối chiếu: cách cũ
+        lab = _gene_keys(cl[0])[k]
+        pid = f"{lab}::absent"
+        feat = family_feat_raw[[_frow[f] for f in cl]].mean(0)
+        # chẩn đoán: cụm KHÔNG TÊN nào giống gene này nhất, và nó phủ bao nhiêu
+        # mẫu đang bị tính là "mất"?
+        _v = feat / max(float(np.linalg.norm(feat)), 1e-12)
+        _cos = family_feat_raw @ _v
+        _cos[~(_unnamed & (_fam_n > 0))] = -np.inf
+        _fin = _cos[np.isfinite(_cos)]
+        _j = int(np.argmax(_cos)) if _fin.size else -1
+        _nf = families_raw[_j] if _j >= 0 else ""
+        _ncos = float(_cos[_j]) if _j >= 0 else float("nan")
+        _ncov = len(miss & fam_carriers_raw.get(_nf, set())) if _nf else 0
+        # ngưỡng "giống bất thường": ≥ 0,2 VÀ vượt nền 6 độ lệch chuẩn. Ở dữ
+        # liệu thật cosine giữa hai CDS ngẫu nhiên ~0,001–0,003 (bảng t15).
+        _thr = (max(0.2, float(_fin.mean() + 6 * _fin.std())) if _fin.size
+                else float("inf"))
+        row = {"gene": lab, "clusters": "|".join(cl), "n_clusters": len(cl),
+               "channel": ch_k, "drugs": "|".join(sorted(_abs_drugs(dc_k))),
+               "n_samples": len(all_s), "n_carriers": len(have),
+               "n_absent": len(miss), "frac_absent": _r4(len(miss) / len(all_s)),
+               "n_absent_postfilter": len(all_s - have_pf),
+               "nearest_unnamed_cluster": _nf, "nearest_cos": _r4(_ncos),
+               "nearest_cos_threshold": _r4(_thr),
+               "nearest_covers_absent": _ncov,
+               "nearest_flag": int(bool(_ncov) and _ncos >= _thr)}
+        if len(miss) < MIN_PREV or len(miss) > 0.95 * len(all_s):
+            n_abs_skip += 1
+            row.update(built=0, reason=("< MIN_PREV mẫu mất gene"
+                                        if len(miss) < MIN_PREV else
+                                        "> 95% mẫu mất gene"))
+            _abs_rows.append(row)
+            continue
+        row.update(built=1, reason="", node_id=pid)
+        _abs_rows.append(row)
+        new_ids.append(pid)
+        new_rows.append(feat)
+        new_edges += [(s, pid, 1.0) for s in sorted(miss)]
+        cds_channel[pid] = ch_k
+        cds_evidence[pid] = "absence"
+        cds_drugclass[pid] = _abs_drugs(dc_k)
+        fam_of[pid] = cl[0]
+        n_absnode += 1
+
+    print(f"\nnút ::absent (v2, tập mang tính trên đồ thị CHƯA lọc, gộp theo gene):")
+    print(f"  {'gene':<8}{'cụm':>4}{'mang':>7}{'mất':>6}{'% mất':>7}"
+          f"{'mất nếu tính sau lọc':>22}   dựng?")
+    for r in _abs_rows:
+        print(f"  {r['gene']:<8}{r['n_clusters']:>4}{r['n_carriers']:>7,}"
+              f"{r['n_absent']:>6,}{r['frac_absent']:>7.1%}"
+              f"{r['n_absent_postfilter']:>22,}   "
+              + ("có" if r["built"] else "không — " + r["reason"]))
+    for r in _abs_rows:
+        if r["n_clusters"] > 1:
+            print(f"  {r['gene']}: gộp {r['n_clusters']} cụm — {r['clusters']}")
+        if r["built"] and r["frac_absent"] > 0.20:
+            print(f"  ! {r['gene']}: {r['frac_absent']:.0%} mẫu 'mất' một gene gần như "
+                  "phổ quát ở E. coli — kiểm tra cột nearest_* trong t3b")
+        if r["nearest_flag"]:
+            print(f"  ? {r['gene']}: cụm không tên {r['nearest_unnamed_cluster']} "
+                  f"(cosine {r['nearest_cos']:.2f}) có mặt ở "
+                  f"{r['nearest_covers_absent']} mẫu đang tính là mất — có thể là "
+                  "allele phân kì của cùng gene")
+    del _clusters_of_gene, _rule_of_gene, _frow, _unnamed, _fam_n
+else:
+    # ── HÀNH VI CŨ, giữ nguyên từng dòng — CHỈ để tái lập số cũ ─────────────
+    abs_fams = {f for f, cl in fam_cds.items()
+                if cl and cds_evidence.get(cl[0]) in ABS_MODES}
+    for f in sorted(abs_fams):
+        have = fam_carriers.get(f, set())
+        miss = all_s - have
+        _row = {"gene": f, "clusters": f, "n_clusters": 1,
+                "n_samples": len(all_s), "n_carriers": len(have & all_s),
+                "n_absent": len(miss), "frac_absent": _r4(len(miss) / len(all_s)),
+                "n_absent_postfilter": len(miss)}
+        if len(miss) < MIN_PREV or len(miss) > 0.95 * len(all_s):
+            n_abs_skip += 1
+            _abs_rows.append(dict(_row, built=0))
+            continue                       # không ai mất, hoặc gần như ai cũng mất
+        pid = f"{f}::absent"
+        new_ids.append(pid)
+        new_rows.append(cds_feat[[cds_ix[c] for c in fam_cds[f]]].mean(0))
+        new_edges += [(s, pid, 1.0) for s in miss]
+        c0 = fam_cds[f][0]
+        cds_channel[pid] = cds_channel_hint.get(c0) or cds_channel.get(c0, "absence")
+        cds_evidence[pid] = "absence"
+        cds_drugclass[pid] = cds_drugclass.get(c0, set())
+        fam_of[pid] = f
+        n_absnode += 1
+        _abs_rows.append(dict(_row, built=1, node_id=pid,
+                              channel=cds_channel[pid],
+                              drugs="|".join(sorted(cds_drugclass[pid]))))
+    print(f"\n! ABSENT_CARRIERS='filtered': hành vi CŨ (tập mang tính SAU bộ lọc).")
+    print("  Chỉ dùng để tái lập số cũ. Không dùng cho kết quả của bài.")
+emit_csv("t3b_absent_nodes", _abs_rows, tagged=True)
 
 # ── 3. allele gốc của họ 'mutation'/'intrinsic' → background ───────────────
 # Chúng có ở mọi mẫu nên sự CÓ MẶT không phân biệt được gì; giữ chúng trong
@@ -2492,8 +2720,8 @@ if new_ids:
 
 print(f"nút giả đã thêm:")
 print(f"  POINT::<đột biến>   {n_mutnode:>8,}  (từ danh mục AMRFinder)")
-print(f"  F::absent           {n_absnode:>8,}  (họ kiểu absence: {len(abs_fams)}, "
-      f"bỏ {n_abs_skip})")
+print(f"  <gene>::absent      {n_absnode:>8,}  (gene kiểu absence: {len(abs_fams)}, "
+      f"bỏ {n_abs_skip}; ABSENT_CARRIERS={ABSENT_CARRIERS!r})")
 print(f"  cạnh mẫu→nút giả    {len(new_edges):>8,}")
 print(f"  allele gốc hạ xuống 'background': {n_demote:,}")
 print(f"  cds {len(cds)-len(new_ids):,} → {len(cds):,}")
@@ -2631,6 +2859,7 @@ if _sep_rows:
 emit_csv("t15_feature_separability", _sep_rows, tagged=True)
 
 del fam_cds, cds_ix, smp_of_cds, muts_of_cds, new_ids, new_rows, new_edges
+del fam_carriers_raw, family_feat_raw, families_raw    # v2: xong việc
 gc.collect()
 
 # ----------------------------------------------------------------------
@@ -2848,24 +3077,24 @@ print(f"  {'thuốc':<7}{'n R':>6}{'n S':>6}{'≥1|R':>7}{'≥1|S':>7}"
       f"   {'phần tử tách tốt nhất':<24}{'|R':>6}{'|S':>6}{'CHÊNH':>8}")
 best_elem = {}
 for _di, _name in enumerate(drugs):
-    _R = {samples[i] for i in range(len(samples)) if _yv[i, _di] == 2}
+    _Rset = {samples[i] for i in range(len(samples)) if _yv[i, _di] == 2}
     _S = {samples[i] for i in range(len(samples)) if _yv[i, _di] == 0}
-    if not _R or not _S:
+    if not _Rset or not _S:
         continue
-    _ar = len(_R & has_mech[_name]) / len(_R)
+    _ar = len(_Rset & has_mech[_name]) / len(_Rset)
     _as = len(_S & has_mech[_name]) / len(_S)
     _bb = (None, 0.0, 0.0, -1.0)
     for _c, _car in elem_carriers.items():
         if _name not in elem_drugs.get(_c, ()):
             continue
-        _pr, _ps = len(_R & _car) / len(_R), len(_S & _car) / len(_S)
+        _pr, _ps = len(_Rset & _car) / len(_Rset), len(_S & _car) / len(_S)
         if _pr - _ps > _bb[3]:
             _bb = (_c, _pr, _ps, _pr - _ps)
     best_elem[_name] = _bb
     _id = str(_bb[0]) if _bb[0] else ""
     _nm = (_id if _id.startswith("POINT::") or "::absent" in _id
            else str(cds_amrname.get(_bb[0], _id)) or "(không có)")
-    print(f"  {_name:<7}{len(_R):>6}{len(_S):>6}{_ar:>7.0%}{_as:>7.0%}"
+    print(f"  {_name:<7}{len(_Rset):>6}{len(_S):>6}{_ar:>7.0%}{_as:>7.0%}"
           f"   {_nm[:22]:<24}{_bb[1]:>6.0%}{_bb[2]:>6.0%}{_bb[3]:>+8.0%}")
 if best_elem:
     print(f"  {'TB':<7}{'':>6}{'':>6}{'':>7}{'':>7}   {'':<24}{'':>6}{'':>6}"
@@ -3124,10 +3353,16 @@ _cfg = {}
 for _k in ("MUTATION_MODE", "POINT_POOLING", "CHANNEL_MODE", "MIN_PREV_POINT",
            "DROP_BACKGROUND",
            "TOPK", "I_POLICY", "DROP_DRUGS",
-           "MUT_MIN_PREV", "MUT_MAX_PREV_FRAC", "MIN_PREV", "MAX_PREV_FRAC"):
+           "MUT_MIN_PREV", "MUT_MAX_PREV_FRAC", "MIN_PREV", "MAX_PREV_FRAC",
+           # v2
+           "FAMILY_MODE", "MAX_PREV_FAM_FRAC", "CORE_FAMILY_FILTER",
+           "CORE_RESCUE", "REQUIRE_FAMILY", "ABSENT_CARRIERS"):
     if _k in globals():
         _v = globals()[_k]
         _cfg[_k] = sorted(_v) if isinstance(_v, (set, frozenset)) else _v
+# v2: TÊN ĐỒ THỊ. Lần so đồ thị cũ/mới trước đây ra "cấu hình trùng khít, 0 khác
+# biệt" dù hai lần chạy dùng hai graphml khác nhau — vì không khoá nào ghi đồ thị.
+_cfg["GRAPH"] = os.path.basename(str(globals().get("master_graph", "")))
 
 # run_tag() dựng ở cell 1 và cũng là hàm emit_csv() dùng để đặt tên file, nên
 # tên bảng CSV và tên seeds_*.json không thể lệch nhau.
@@ -3790,6 +4025,402 @@ print(f"  cell 4h sẽ đọc mô hình của seed {SEEDS[0]} (chọn trước k
       f" quả, không phải seed tốt nhất).")
 
 # ----------------------------------------------------------------------
+# Cell 4g1b — ĐƯỜNG CƠ SỞ E: GRADIENT BOOSTING   (MỐC THAM CHIẾU HIỆU NĂNG)
+#
+# LÝ DO. kNN-Jaccard (cell 4f2/4f3) là một SÀN: nó chỉ biết "phân lập nào
+# giống phân lập nào", nên khoảng cách phía trên nó đo phần KHÔNG quy được
+# cho dòng vô tính. Nó KHÔNG trả lời được câu khác hẳn: 0,915 có tốt không?
+# Nếu một mô hình phẳng mạnh trên cùng ma trận có-mặt/vắng-mặt cũng đạt
+# ~0,91 mà không cần chút bộ máy giải thích nào, thì đóng góp của bài phải
+# được phát biểu lại là "độ chính xác tương đương, kèm phân rã cơ chế kiểm
+# toán được" — và nói trước điều đó tốt hơn là để phản biện phát hiện.
+#
+# Gradient boosting trên pan-genome presence/absence là đúng hướng đã công bố
+# (moradigaravand2018), nên nó là mốc tham chiếu có thật, không phải người
+# rơm.
+#
+# BA ĐIỀU KIỆN CÔNG BẰNG — thiếu một trong ba là mở đường cho phản biện
+# "các anh không tinh chỉnh baseline":
+#   1. CÙNG phép chia. Dùng chính make_split(seed), nên mỗi seed GBM và GNN
+#      thấy đúng một tập train và một tập val. Tập test không đổi.
+#   2. GBM ĐƯỢC tinh chỉnh. Lưới siêu tham số chọn trên VAL theo từng thuốc
+#      từng seed — đúng như GNN dùng val cho early stopping và best_state.
+#   3. GBM ĐƯỢC chọn ngưỡng. GNN học θ_d cho mỗi thuốc; nếu cố định GBM ở 0,5
+#      thì ta đang so một mô hình có ngưỡng học được với một mô hình không có.
+#      Ngưỡng cũng chọn trên val.
+# Không chỗ nào chạm vào test ngoài lần dự đoán cuối.
+#
+# BIẾN THỂ. E_full dùng toàn bộ cột (gồm cả resistome) — đây là mốc so sánh
+# với GNN, vì GNN cũng thấy resistome. E_noamr dùng tập cột đã loại resistome
+# giống D2 của cell 4f3 — nó trả lời: GBM có phải cũng chỉ là một bộ so khớp
+# dòng? Nếu E_full ≫ E_noamr thì GBM thật sự đọc gen kháng; nếu gần nhau thì
+# nó cũng chỉ đang so khớp dòng như kNN.
+#
+# ĐỌC: so E_full với mean_bal của GNN theo từng seed (ghép cặp). Kết luận chỉ
+# được phát biểu khi KTC t(4) không chứa 0 VÀ kiểm định dấu đạt sàn 0,0625.
+
+print()
+print("=" * 74)
+print("ĐƯỜNG CƠ SỞ E — GRADIENT BOOSTING TRÊN MA TRẬN CÓ-MẶT/VẮNG-MẶT")
+print("=" * 74)
+
+GBM_ENABLE = True
+
+# ── CELL NÀY CHẠY ĐỘC LẬP VỚI CELL 4g ────────────────────────────────────
+# Cell 4g (vòng lặp seed) mất ~1 giờ vì nó huấn luyện 5 seed GNN. Phép so
+# ghép cặp dưới đây chỉ cần MỘT thứ từ nó: bal-acc TB của từng seed. Nên cell
+# này tự dựng lại `make_split` và `SEEDS`, rồi lấy `runs` theo thứ tự ưu tiên:
+#
+#   1. `runs` đang có trong bộ nhớ          (đã chạy cell 4g trong phiên này)
+#   2. file seeds_<RUN_TAG>.json             (cell 4g của lần chạy trước ghi ra)
+#   3. năm con số đọc từ output đã lưu       (dự phòng, in cảnh báo rõ)
+#
+# Nhờ vậy quy trình tối thiểu là: chạy cell 0..4f3, rồi chạy cell này. Bỏ 4g.
+# Các biến cần có đều đến từ cell 4f trở về trước: pool, clade, n, train_pool,
+# test_mask, drugs, data, bal_acc, emit_csv, _r4, MISSING, run_tag, CSV_DIR.
+
+def _gbm_split(seed):
+    """Bản sao của make_split ở cell 4g, trả về tensor CPU.
+
+    Phải GIỐNG HỆT, nếu không phép so không còn là ghép cặp: cùng `seed` phải
+    cho cùng tập validation mà GNN đã dùng. Chỉ khác ở chỗ không .to(device),
+    vì cell này chỉ dùng numpy.
+    """
+    sts_ = np.random.default_rng(seed).permutation(np.unique(clade[pool]))
+    vs = set(sts_[: max(1, len(sts_) // 5)].tolist())
+    vm = torch.zeros(n, dtype=torch.bool)
+    vm[[i for i in pool if clade[i] in vs]] = True
+    tp = train_pool.cpu() if hasattr(train_pool, "cpu") else train_pool
+    return (tp & ~vm), vm
+
+if "SEEDS" not in globals():
+    SEEDS = [0, 1, 2, 3, 4]
+    print(f"  SEEDS chưa có (chưa chạy cell 4g) — dùng {SEEDS}")
+
+# bal-acc TB từng seed của run1, đọc từ output đã lưu của cell 4g:
+#   "bal-acc TB theo từng seed : 0.9137  0.9081  0.9181  0.9198  0.9010"
+_GNN_FALLBACK_MEAN = [0.9137, 0.9081, 0.9181, 0.9198, 0.9010]
+# bal-acc TB 5 seed theo từng thuốc, cùng nguồn (bảng "TỔNG HỢP 5 SEED"):
+_GNN_FALLBACK_PERDRUG = {
+    "CTZ": 0.899, "CTX": 0.947, "AMP": 0.970, "AMX": 0.927, "AMC": 0.756,
+    "CXM": 0.817, "CET": 0.925, "GEN": 0.970, "TBM": 0.932, "TMP": 0.951,
+    "CIP": 0.941,
+}
+
+def _resolve_runs():
+    """-> (runs, nguồn). runs[i] cần có 'seed' và 'mean_bal'; 'bal' nếu có."""
+    if "runs" in globals() and globals()["runs"]:
+        return globals()["runs"], "bộ nhớ (cell 4g đã chạy trong phiên này)"
+    import os as _os2
+    import json as _json2
+    _tag = globals().get("RUN_TAG") or run_tag()
+    _p = _os2.path.join(CSV_DIR, f"seeds_{_tag}.json")
+    if _os2.path.exists(_p):
+        try:
+            _r = _json2.load(open(_p))["runs"]
+            if _r:
+                return _r, f"{_p}"
+        except Exception as _e:
+            print(f"  ! đọc {_p} lỗi: {_e}")
+    _r = [{"seed": s, "mean_bal": m,
+           "bal": dict(_GNN_FALLBACK_PERDRUG)}
+          for s, m in zip(SEEDS, _GNN_FALLBACK_MEAN)]
+    return _r, "DỰ PHÒNG — năm con số đọc từ output đã lưu của run1"
+
+runs, _runs_src = _resolve_runs()
+print(f"  runs: {len(runs)} seed · nguồn: {_runs_src}")
+if _runs_src.startswith("DỰ PHÒNG"):
+    print("  ! bal-acc TB từng seed là SỐ THẬT, nên phép so ghép cặp vẫn đúng.")
+    print("    Nhưng cột theo thuốc chỉ có TB 5 seed, không có từng seed, nên")
+    print("    sd_GNN trong bảng sẽ bằng 0 — ĐỪNG báo cáo cột sd đó.")
+if len(runs) != len(SEEDS):
+    print(f"  ! runs có {len(runs)} seed nhưng SEEDS có {len(SEEDS)} — "
+          f"phép so ghép cặp sẽ cắt theo số nhỏ hơn.")
+
+# Lưới nhỏ nhưng thật: 3 cấu hình × 11 thuốc × 5 seed × 2 biến thể = 330 lần
+# khớp. Trên 1.653 mẫu × ~47k cột nhị phân với backend hist, mỗi lần khớp vài
+# giây. Muốn thăm dò trước thì để GBM_GRID một phần tử và GBM_VARIANTS = ("full",).
+GBM_GRID = (
+    {"n_estimators": 200, "learning_rate": 0.10, "num_leaves": 31},
+    {"n_estimators": 400, "learning_rate": 0.05, "num_leaves": 63},
+    {"n_estimators": 100, "learning_rate": 0.20, "num_leaves": 15},
+)
+GBM_VARIANTS = ("full", "noamr")
+GBM_THRESHOLDS = tuple(np.arange(0.20, 0.81, 0.05))
+
+if not GBM_ENABLE:
+    print("  GBM_ENABLE=False — bỏ qua.")
+else:
+    import math
+    import scipy.sparse as sp
+
+    # ── BACKEND ──────────────────────────────────────────────────────────
+    # Thứ tự ưu tiên theo khả năng ăn ma trận thưa trực tiếp. sklearn
+    # HistGradientBoosting là phương án cuối vì nó buộc phải dàn đặc
+    # 1.653 × 47.281 float32 ≈ 313 MB.
+    _GBM_BACKEND = None
+    try:
+        import xgboost as _xgb
+        _GBM_BACKEND = "xgboost"
+    except ImportError:
+        try:
+            import lightgbm as _lgb
+            _GBM_BACKEND = "lightgbm"
+        except ImportError:
+            from sklearn.ensemble import HistGradientBoostingClassifier as _HGB
+            _GBM_BACKEND = "sklearn"
+    print(f"  backend: {_GBM_BACKEND}")
+    if _GBM_BACKEND == "sklearn":
+        print("  ! sklearn HistGBM không nhận ma trận thưa — sẽ dàn đặc theo")
+        print("    từng lát train/val/test. Cài xgboost hoặc lightgbm thì nhanh")
+        print("    hơn nhiều: pip install xgboost")
+
+    # max_bin=8: đặc trưng là NHỊ PHÂN, nên 256 bin mặc định chỉ tốn thời
+    # gian dựng histogram mà không thêm độ phân giải nào. colsample 0.3 trên
+    # 47k cột vẫn còn ~14k cột mỗi cây — dư cho dữ liệu 1,6k mẫu.
+    def _make_clf(cfg, seed):
+        if _GBM_BACKEND == "xgboost":
+            return _xgb.XGBClassifier(
+                tree_method="hist", max_bin=8, n_estimators=cfg["n_estimators"],
+                learning_rate=cfg["learning_rate"],
+                max_leaves=cfg["num_leaves"], max_depth=0, grow_policy="lossguide",
+                reg_lambda=1.0, subsample=0.9, colsample_bytree=0.3,
+                n_jobs=-1, random_state=seed, verbosity=0,
+                eval_metric="logloss")
+        if _GBM_BACKEND == "lightgbm":
+            return _lgb.LGBMClassifier(
+                n_estimators=cfg["n_estimators"], max_bin=8,
+                learning_rate=cfg["learning_rate"],
+                num_leaves=cfg["num_leaves"], reg_lambda=1.0,
+                subsample=0.9, subsample_freq=1, colsample_bytree=0.3,
+                n_jobs=-1, random_state=seed, verbose=-1)
+        return _HGB(max_iter=cfg["n_estimators"],
+                    learning_rate=cfg["learning_rate"],
+                    max_leaf_nodes=cfg["num_leaves"],
+                    l2_regularization=1.0, early_stopping=False,
+                    random_state=seed)
+
+    def _as_backend_matrix(m):
+        return m.toarray() if _GBM_BACKEND == "sklearn" else m
+
+    # ── MA TRẬN ĐẶC TRƯNG ────────────────────────────────────────────────
+    # Dùng ĐÚNG full_presence mà cell 4f2/4f3 dùng, nên E và D so được với
+    # nhau và với kNN trên cùng một không gian đặc trưng.
+    _gr, _gk, _gns, _gnc = full_presence
+    _GX = sp.csr_matrix((np.ones(len(_gr), dtype=np.float32), (_gr, _gk)),
+                        shape=(_gns, _gnc))
+    _GX.data[:] = 1.0
+    print(f"  ma trận: {_gns:,} mẫu × {_gnc:,} cột · "
+          f"{_GX.nnz:,} ô có mặt ({_GX.nnz / (_gns * _gnc):.2%})")
+
+    # Tập cột loại resistome. Lấy lại _drop2 của cell 4f3 nếu còn, không thì
+    # dựng lại — không dựa vào thứ tự chạy cell.
+    if "_drop2" in globals() and len(globals()["_drop2"]):
+        _gdrop = set(globals()["_drop2"])
+    else:
+        _ga = {c for c in cds if c in amr_of_cds or c in point_of_cds}
+        _gaf = {fam_of[c] for c in _ga if c in fam_of}
+        _gdrop = {j for j in range(_gnc) if j < len(cds) and cds[j] in _ga}
+        _gdrop |= {j for j in range(_gnc)
+                   if j < len(cds) and fam_of.get(cds[j]) in _gaf}
+        del _ga, _gaf
+    _gkeep_noamr = np.setdiff1d(np.arange(_gnc),
+                                np.fromiter(_gdrop, dtype=np.int64,
+                                            count=len(_gdrop)))
+    print(f"  biến thể noamr: giữ {len(_gkeep_noamr):,}/{_gnc:,} cột "
+          f"(loại {len(_gdrop):,})")
+
+    _GX_var = {"full": _GX, "noamr": _GX[:, _gkeep_noamr]}
+    _gy = data["sample"].y.cpu().numpy()
+    _gte = test_mask.cpu().numpy().nonzero()[0]
+
+    # ── MỘT THUỐC, MỘT SEED, MỘT BIẾN THỂ ────────────────────────────────
+    def _gbm_one_drug(X, d, i_tr, i_va, i_te, seed):
+        """-> (bal_acc test, cfg đã chọn, ngưỡng đã chọn, bal_acc val) hoặc None.
+
+        Chọn cfg VÀ ngưỡng trên val. Trọng số mẫu nghịch tần suất lớp trên
+        train, cùng ý đồ với class_weights của GNN: chỉ số là balanced
+        accuracy, nên mất mát không trọng số sẽ được tối thiểu bằng cách
+        luôn đoán lớp đa số.
+        """
+        def _slice(ix):
+            lab = _gy[ix, d]
+            ok = lab != MISSING
+            return ix[ok], lab[ok]
+
+        tr, ytr = _slice(i_tr)
+        va, yva = _slice(i_va)
+        te, yte = _slice(i_te)
+        # Cần cả hai lớp ở train và val, nếu không thì không có gì để chọn.
+        if len(tr) < 20 or len(np.unique(ytr)) < 2 or len(np.unique(yva)) < 2:
+            return None
+        if len(te) == 0 or len(np.unique(yte)) < 2:
+            return None
+
+        b_tr = (ytr == 2).astype(np.int8)
+        n_pos, n_neg = int(b_tr.sum()), int((1 - b_tr).sum())
+        if n_pos == 0 or n_neg == 0:
+            return None
+        w = np.where(b_tr == 1, 0.5 * len(b_tr) / n_pos,
+                     0.5 * len(b_tr) / n_neg).astype(np.float32)
+
+        Xtr = _as_backend_matrix(X[tr])
+        Xva = _as_backend_matrix(X[va])
+        Xte = _as_backend_matrix(X[te])
+
+        best = None
+        for cfg in GBM_GRID:
+            clf = _make_clf(cfg, seed)
+            clf.fit(Xtr, b_tr, sample_weight=w)
+            p_va = clf.predict_proba(Xva)[:, 1]
+            for th in GBM_THRESHOLDS:
+                s = bal_acc(yva, np.where(p_va >= th, 2, 0))
+                if best is None or s > best[0]:
+                    best = (s, cfg, float(th), clf)
+        s_va, cfg, th, clf = best
+        p_te = clf.predict_proba(Xte)[:, 1]
+        return (bal_acc(yte, np.where(p_te >= th, 2, 0)), cfg, th, s_va)
+
+    # ── VÒNG LẶP SEED ────────────────────────────────────────────────────
+    import time as _gtime
+    _nfit = len(GBM_GRID) * len(drugs) * len(SEEDS) * len(GBM_VARIANTS)
+    print(f"  {_nfit} lần khớp ({len(GBM_GRID)} cấu hình × {len(drugs)} thuốc "
+          f"× {len(SEEDS)} seed × {len(GBM_VARIANTS)} biến thể)")
+    print("  ước ~9s/lần khớp trên 2 lõi, nhanh hơn nhiều trên máy nhiều lõi.")
+    gbm_runs = {v: [] for v in GBM_VARIANTS}
+    _gchoice = []
+    for _gsi, _gs in enumerate(SEEDS):
+        _gt0 = _gtime.time()
+        _tr_m, _va_m = _gbm_split(_gs)
+        _itr = _tr_m.cpu().numpy().nonzero()[0]
+        _iva = _va_m.cpu().numpy().nonzero()[0]
+        print()
+        print(f"  SEED {_gs}  ({_gsi + 1}/{len(SEEDS)})  ·  train "
+              f"{len(_itr):,} · val {len(_iva):,} · test {len(_gte):,}")
+        for _v in GBM_VARIANTS:
+            _bal_v = {}
+            for _d, _name in enumerate(drugs):
+                _r = _gbm_one_drug(_GX_var[_v], _d, _itr, _iva, _gte, _gs)
+                if _r is None:
+                    continue
+                _bal_v[_name] = _r[0]
+                _gchoice.append({"seed": _gs, "variant": _v, "drug": _name,
+                                 "bal_test": _r[0], "n_estimators": _r[1]["n_estimators"],
+                                 "learning_rate": _r[1]["learning_rate"],
+                                 "num_leaves": _r[1]["num_leaves"],
+                                 "threshold": _r[2], "bal_val": _r[3]})
+            gbm_runs[_v].append({"seed": _gs, "bal": _bal_v,
+                                 "mean_bal": float(np.nanmean(list(_bal_v.values())))
+                                 if _bal_v else float("nan")})
+            print(f"    {_v:<7}bal-acc TB {gbm_runs[_v][-1]['mean_bal']:.3f}"
+                  f"   ({len(_bal_v)}/{len(drugs)} thuốc)")
+        print(f"    ({_gtime.time() - _gt0:.0f}s)")
+
+    # ── BẢNG THEO THUỐC ──────────────────────────────────────────────────
+    def _ms(v):
+        v = [x for x in v if x == x]
+        if not v:
+            return float("nan"), float("nan")
+        return float(np.mean(v)), float(np.std(v, ddof=1)) if len(v) > 1 else 0.0
+
+    print()
+    print("  THEO THUỐC   (TB ± sd trên seed)")
+    print(f"  {'thuốc':<8}{'GNN':>14}{'E_full':>14}{'E_noamr':>14}"
+          f"{'kNN D2':>9}{'GNN−E':>9}")
+    _rows_e = []
+    for _name in drugs:
+        _g, _gsd = _ms([r["bal"].get(_name, float("nan")) for r in runs])
+        _f, _fsd = _ms([r["bal"].get(_name, float("nan"))
+                        for r in gbm_runs.get("full", [])])
+        _nn, _nnsd = _ms([r["bal"].get(_name, float("nan"))
+                          for r in gbm_runs.get("noamr", [])])
+        _k2 = base_d["D2_no_amr_family"].get(_name, float("nan")) \
+            if "base_d" in globals() else float("nan")
+        print(f"  {_name:<8}{_g:>8.3f}±{_gsd:<5.3f}{_f:>8.3f}±{_fsd:<5.3f}"
+              f"{_nn:>8.3f}±{_nnsd:<5.3f}{_k2:>9.3f}{_g - _f:>+9.3f}")
+        _rows_e.append({"drug": _name,
+                        "bal_acc_GNN": _r4(_g), "sd_GNN": _r4(_gsd),
+                        "bal_acc_GBM_full": _r4(_f), "sd_GBM_full": _r4(_fsd),
+                        "bal_acc_GBM_noamr": _r4(_nn), "sd_GBM_noamr": _r4(_nnsd),
+                        "bal_acc_kNN_no_amr_family": _r4(_k2),
+                        "diff_GNN_minus_GBM_full": _r4(_g - _f)})
+
+    # ── SO GHÉP CẶP THEO SEED ────────────────────────────────────────────
+    # Cùng quy ước với cell 4g2: hiệu số theo từng seed (cùng val split, cùng
+    # khởi tạo), KTC t(4), và kiểm định dấu chính xác với SÀN 0,0625 — 5 seed
+    # cùng hướng là bằng chứng mạnh nhất mà thiết kế này cho phép.
+    def _sign_test(diffs):
+        d = [x for x in diffs if x == x and x != 0.0]
+        n = len(d)
+        if n == 0:
+            return float("nan"), 0
+        k = min(sum(1 for x in d if x > 0), sum(1 for x in d if x < 0))
+        p = sum(math.comb(n, i) for i in range(k + 1)) / (2.0 ** n) * 2.0
+        return min(p, 1.0), n
+
+    _T4 = 2.776   # t_{0.975, 4}
+    print()
+    print("  GNN − GBM, GHÉP CẶP THEO SEED   (bal-acc TB toàn bảng thuốc)")
+    _rows_p = []
+    for _v in GBM_VARIANTS:
+        _diffs = [r["mean_bal"] - g["mean_bal"]
+                  for r, g in zip(runs, gbm_runs[_v])
+                  if r["mean_bal"] == r["mean_bal"]]
+        _m, _sd = _ms(_diffs)
+        _se = _sd / math.sqrt(len(_diffs)) if len(_diffs) > 1 else float("nan")
+        _lo, _hi = _m - _T4 * _se, _m + _T4 * _se
+        _p, _nsig = _sign_test(_diffs)
+        _pos = sum(1 for x in _diffs if x > 0)
+        _ci_ok, _sg_ok = (_lo > 0 or _hi < 0), _p <= 0.0625
+        if _ci_ok and _sg_ok:
+            _verdict = "PHÂN GIẢI ĐƯỢC"
+        elif not _ci_ok and not _sg_ok:
+            _verdict = "KHÔNG phân giải được (KTC chứa 0, dấu không đủ)"
+        elif not _ci_ok:
+            _verdict = "KHÔNG phân giải được (KTC chứa 0)"
+        else:
+            # Xảy ra khi len(SEEDS) < 5: sàn kiểm định dấu là 2/2^n > 0,0625,
+            # nên không cấu hình nào đạt được dù hiệu ứng lớn đến đâu.
+            _verdict = (f"KHÔNG phân giải được (sàn kiểm định dấu với "
+                        f"{_nsig} seed là {2.0 / 2 ** _nsig:.4f})")
+        print(f"    GNN − E_{_v:<6} {_m:>+7.4f}  KTC95 [{_lo:+.4f}, {_hi:+.4f}]"
+              f"  dấu {_pos}/{len(_diffs)}  p={_p:.4f}   {_verdict}")
+        print("      " + "  ".join(f"s{r['seed']}:{d:+.4f}"
+                                   for r, d in zip(runs, _diffs)))
+        _rows_p.append({"comparison": f"GNN_minus_GBM_{_v}",
+                        "mean_diff": _r4(_m), "sd_diff": _r4(_sd),
+                        "ci95_lo": _r4(_lo), "ci95_hi": _r4(_hi),
+                        "n_seeds": len(_diffs), "n_positive": _pos,
+                        "sign_test_p": _r4(_p), "resolvable": _verdict,
+                        **{f"seed{r['seed']}_diff": _r4(d)
+                           for r, d in zip(runs, _diffs)}})
+
+    _gf, _ = _ms([r["mean_bal"] for r in gbm_runs.get("full", [])])
+    _gn, _ = _ms([r["mean_bal"] for r in gbm_runs.get("noamr", [])])
+    _gg, _ = _ms([r["mean_bal"] for r in runs])
+    print()
+    print(f"  TB TOÀN BẢNG   GNN {_gg:.3f} · E_full {_gf:.3f} · "
+          f"E_noamr {_gn:.3f}")
+    print(f"  resistome đóng góp cho GBM: {_gf - _gn:+.3f}")
+    print()
+    print("  CÁCH ĐỌC.")
+    print("  · KTC chứa 0 ⇒ KHÔNG kết luận được GNN hơn hay kém GBM trên")
+    print("    cohort này. Đó là một phát biểu hợp lệ và nên viết thẳng vào")
+    print("    bài: độ chính xác tương đương, đóng góp nằm ở phân rã cơ chế.")
+    print("  · E_full − E_noamr LỚN ⇒ GBM thật sự đọc resistome, nên nó KHÔNG")
+    print("    phải một sàn dòng phát sinh và không thay được kNN ở vai đó.")
+    print("  · E_full − E_noamr NHỎ ⇒ GBM cũng chỉ so khớp dòng; khi đó con số")
+    print("    0,686 của kNN không phải là do kNN yếu.")
+
+    emit_csv("t6c_baseline_gbm_perdrug", _rows_e)
+    emit_csv("t6d_gnn_vs_gbm_paired", _rows_p)
+    emit_csv("t6e_gbm_selected_hyperparams", _gchoice)
+
+    del _GX, _GX_var, _gdrop
+    gc.collect()
+
+
+# ----------------------------------------------------------------------
 # Cell 4g3 — BẤT ĐỊNH DO LẤY MẪU TẬP TEST, PHÉP KIỂM THEO TỪNG THUỐC,
 #            VÀ TƯƠNG QUAN GIỮA HAI NHÁNH KẾT QUẢ   (MỚI)
 #
@@ -4020,6 +4651,8 @@ _degv = _g.get("_deg")
 rows_ann = []
 for _ix, _cid in enumerate(data.cds_ids):
     _sym = _pg.get(_cid) or _amr_of.get(_cid)
+    if not _sym and str(_cid).endswith("::absent"):
+        _sym = str(_cid)          # v2: nút ::absent trước đây không bao giờ vào r2
     if not _sym:
         continue
     _kind = ("point_mutation" if _cid in _pg else
@@ -4066,6 +4699,12 @@ _cfg = {
     "POINT_POOLING": POINT_POOLING,
     "CHANNEL_MODE": CHANNEL_MODE,
     "TOPK": TOPK,
+    "GRAPH": _os.path.basename(str(_g.get("master_graph", ""))),
+    "CORE_FAMILY_FILTER": _g.get("CORE_FAMILY_FILTER"),
+    "CORE_RESCUE": _g.get("CORE_RESCUE"),
+    "REQUIRE_FAMILY": _g.get("REQUIRE_FAMILY"),
+    "ABSENT_CARRIERS": _g.get("ABSENT_CARRIERS"),
+    "FAMILY_MODE": _g.get("FAMILY_MODE"),
     "SEEDS": ",".join(str(x) for x in SEEDS),
     "n_samples": len(samples),
     "n_drugs": len(drugs),
@@ -4126,6 +4765,9 @@ import json, os, itertools
 
 def _load(t):
     p = f"seeds_{t}.json"
+    _alt = os.path.join(globals().get("CSV_DIR", "."), p)
+    if not os.path.exists(p) and os.path.exists(_alt):
+        p = _alt
     if not os.path.exists(p):
         print(f"  ! thiếu {p} — chạy cell 4g với RUN_TAG = '{t}' trước.")
         return None
@@ -4138,10 +4780,20 @@ if A and B:
     # Đây là bước dễ bỏ qua nhất và là bước hỏng nhiều kết luận nhất: so hai
     # lần chạy khác nhau ở hai chỗ rồi quy công cho một chỗ.
     ka, kb = A.get("config", {}), B.get("config", {})
-    diff = {k: (ka.get(k), kb.get(k)) for k in set(ka) | set(kb)
+    # v2: khoá chỉ có ở MỘT bên (file cũ chưa ghi GRAPH, ABSENT_CARRIERS...) KHÔNG
+    # được coi là "giống nhau": giá trị thật của lần chạy cũ là không biết. In
+    # riêng ra để người đọc tự đối chiếu với lịch sử lần chạy.
+    _one = sorted(set(ka) ^ set(kb))
+    diff = {k: (ka.get(k), kb.get(k)) for k in set(ka) & set(kb)
             if ka.get(k) != kb.get(k)}
     print(f"SO SÁNH  {TAG_A}  −  {TAG_B}")
-    if not diff:
+    if _one:
+        print("  ! khoá chỉ có ở một bên (không so được, phải tự đối chiếu):")
+        for k in _one:
+            print(f"      {k}: {ka.get(k, '—')}  vs  {kb.get(k, '—')}")
+    if not diff and _one:
+        print("  các khoá CHUNG trùng nhau — mọi khác biệt nằm ở các khoá một bên ở trên")
+    elif not diff:
         print("  ! hai file có CÙNG cấu hình — không có gì để so.")
     elif len(diff) == 1:
         k, (va, vb) = next(iter(diff.items()))
@@ -4480,7 +5132,10 @@ emit_csv("t12_drug_channel", [
          + [(CHANNELS[c], _r4(mat[c, d])) for c in _live]
          + [("mech_plausibility", _r4(plaus[name])),
             ("wrong_class", _r4(_wrong[name])),
-            ("background", _r4(_bgnd[name])),
+            # v2: trước đây khoá 'background' này GHI ĐÈ cột đóng góp của kênh
+            # background ở trên (hai khoá trùng tên trong một dict). Đây là TỈ
+            # PHẦN nền + unknown trong tổng bằng chứng — đại lượng khác hẳn.
+            ("background_unknown_share", _r4(_bgnd[name])),
             ("top_channel", _topch[name])])
     for d, name in enumerate(drugs)], tagged=True)
 
