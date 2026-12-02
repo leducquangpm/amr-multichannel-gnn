@@ -1,0 +1,57 @@
+rule_index,pattern,channel,evidence_mode,drug_classes,group
+0,^(bla)?ctxm,inactivation,presence,cephalosporin;penam,acquired beta-lactamase
+1,^(bla)?shv,inactivation,presence,carbapenem;cephalosporin;penam,acquired beta-lactamase
+2,^(bla)?tem,inactivation,presence,cephalosporin;monobactam;penam,acquired beta-lactamase
+3,^(bla)?oxa,inactivation,presence,carbapenem;cephalosporin;penam,acquired beta-lactamase
+4,^(bla)?kpc,inactivation,presence,carbapenem;cephalosporin;penam,acquired beta-lactamase
+5,^(bla)?ndm,inactivation,presence,carbapenem;cephalosporin;penam,acquired beta-lactamase
+6,^(bla)?vim,inactivation,presence,carbapenem;cephalosporin;penam,acquired beta-lactamase
+7,^(bla)?imp\d,inactivation,presence,carbapenem;cephalosporin;penam,acquired beta-lactamase
+8,^(bla)?ges,inactivation,presence,carbapenem;cephalosporin;penam,acquired beta-lactamase
+9,^(bla)?cmy,inactivation,presence,cephalosporin;cephamycin;penam,acquired beta-lactamase
+10,^(bla)?dha\d,inactivation,presence,cephalosporin;cephamycin,acquired beta-lactamase
+11,^(bla)?(fox|acc|act|mir)\d,inactivation,presence,cephalosporin;cephamycin;penam,acquired beta-lactamase
+12,^(bla)?ampc$,inactivation,expression,cephalosporin;penam,chromosomal ampC (evidence is the promoter)
+13,^aac6,inactivation,presence,aminoglycoside;fluoroquinolone,aminoglycoside
+14,^aac3,inactivation,presence,aminoglycoside,aminoglycoside
+15,^aph[36],inactivation,presence,aminoglycoside,aminoglycoside
+16,^aada,inactivation,presence,aminoglycoside,aminoglycoside
+17,^ant[23],inactivation,presence,aminoglycoside,aminoglycoside
+18,^(arma|npma|rmt[abcdefgh]),target_alteration,presence,aminoglycoside,aminoglycoside
+19,^qnr,target_protection,presence,fluoroquinolone,quinolone
+20,^(qepa|oqx[ab]),efflux,presence,fluoroquinolone,quinolone
+21,^gyr[ab]$,target_alteration,mutation,fluoroquinolone,quinolone
+22,^par[ce]$,target_alteration,mutation,fluoroquinolone,quinolone
+23,^dfr[ab]\d,target_replacement,presence,diaminopyrimidine,folate pathway
+24,^sul[123]$,target_replacement,presence,sulfonamide,folate pathway
+25,^folp$,target_alteration,mutation,sulfonamide,folate pathway
+26,^(ftsi|pbp3)$,target_alteration,mutation,carbapenem;cephalosporin;penam,chromosomal beta-lactam target
+27,^omp[cf]$,permeability,absence,carbapenem;cephalosporin;penam,porin / loss of function
+28,^(uhp[ta]|glpt)$,absence,absence,phosphonic acid,porin / loss of function
+29,^nfs[ab]$,absence,absence,nitrofuran,porin / loss of function
+30,^mura$,target_alteration,mutation,phosphonic acid,porin / loss of function
+31,^mar[rab]$,efflux,expression,cephalosporin;fluoroquinolone;penam,efflux regulation
+32,^sox[rs]$,efflux,expression,cephalosporin;fluoroquinolone;penam,efflux regulation
+33,^rob$,efflux,expression,cephalosporin;fluoroquinolone,efflux regulation
+34,^acr[rz]$,efflux,expression,cephalosporin;fluoroquinolone;penam,efflux regulation
+35,^acr[abdefs]$,efflux,intrinsic,cephalosporin;fluoroquinolone;penam,intrinsic efflux
+36,^tolc$,efflux,intrinsic,cephalosporin;fluoroquinolone;penam,intrinsic efflux
+37,^(mdfa|emr[abdeky])$,efflux,intrinsic,fluoroquinolone;tetracycline,intrinsic efflux
+38,^mdt[a-p]$,efflux,intrinsic,fluoroquinolone,intrinsic efflux
+39,^tet[abcdegkl]$,efflux,presence,tetracycline,outside the drug panel (keeps 'background' clean)
+40,^tet[mo]$,target_protection,presence,tetracycline,outside the drug panel (keeps 'background' clean)
+41,^tetx$,inactivation,presence,glycylcycline;tetracycline,outside the drug panel (keeps 'background' clean)
+42,^cat[ab]\d*$,inactivation,presence,phenicol,outside the drug panel (keeps 'background' clean)
+43,^(flor|cmla),efflux,presence,phenicol,outside the drug panel (keeps 'background' clean)
+44,^mph[a-e]$,inactivation,presence,macrolide,outside the drug panel (keeps 'background' clean)
+45,^erm[abcfgtx]$,target_alteration,presence,macrolide,outside the drug panel (keeps 'background' clean)
+46,^ere[ab]\d*$,inactivation,presence,macrolide,outside the drug panel (keeps 'background' clean)
+47,^mcr\d*,target_alteration,presence,peptide,lipid A / colistin
+48,^(pmr[ab]|bas[rs])$,target_alteration,mutation,peptide,lipid A / colistin
+49,^pho[pq]$,target_alteration,mutation,peptide,lipid A / colistin
+50,^(epta|arn[at])$,target_alteration,expression,peptide,lipid A / colistin
+51,^fosa\d,inactivation,presence,phosphonic acid,fosfomycin / rifamycin
+52,^arr\d*$,inactivation,presence,rifamycin,fosfomycin / rifamycin
+53,^rpob$,target_alteration,mutation,rifamycin,fosfomycin / rifamycin
+54,^(16s|16rrs[a-h]?|rrs[a-h]?)$,target_alteration,mutation,aminoglycoside,rRNA
+55,^(23s|23rrl[a-h]?|rrl[a-h]?)$,target_alteration,mutation,macrolide,rRNA

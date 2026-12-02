@@ -1,3 +1,0 @@
-def kind(n: str) -> str:
-    if n in MUT_SET:                      return "mutation"
-    if n in CDS_SET:                      return "cds"

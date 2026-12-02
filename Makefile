@@ -19,7 +19,3 @@ report:
 
 clean:
 	rm -rf .fixture
-
-model_pipeline.py: tools_make_model_pipeline.py shims/*.old shims/*.new
-	@echo "regenerate from the study notebook:"
-	@echo "  $(PY) tools_make_model_pipeline.py --notebook <nb>.ipynb --out $@"
