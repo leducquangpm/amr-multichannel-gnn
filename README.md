@@ -1,7 +1,7 @@
 # AmrChannelGNN
 
 Mechanism-channel graph neural network for antimicrobial-resistance prediction,
-with a pre-deployment audit that asks whether the model learned resistance
+with audits that asks whether the model learned resistance
 mechanisms or clonal background.
 
 **In:** annotated genomes (GFF3) and a metadata table.
@@ -41,14 +41,7 @@ resumes rather than restarts.
 
 ### The identifier contract
 
-A CDS node id is the hash of its protein sequence, **and the same string is the
-FASTA header handed to AMRFinderPlus**, so the annotator's `Protein id` comes
-back as a node id and the join is an identity. There is no mapping table
-between an annotation and a graph node, because every such table is a chance to
-attach a resistance call to the wrong allele without anyone noticing. Stage 03
-verifies the join and refuses to continue if it is empty.
-
-One consequence: re-running from GFF produces a **new, self-consistent** id
+Re-running from GFF produces a **new, self-consistent** id
 space. It does not reproduce ids from another project.
 
 ### Gene families come from PanTA
@@ -68,33 +61,6 @@ cluster:
 panta main -g data/gff/*.gff -o panta_output -t 16
 ```
 
-**The join is the part that can quietly go wrong.** PanTA names cluster members
-by *locus tag* — a feature in one genome. Nodes here are *dereplicated
-sequences* named by hash, one node standing for every isolate that carries the
-byte-identical protein. Stage 01 therefore writes `locus_map.tsv`, registering
-both the GFF `locus_tag` and `ID` attributes (which one a pan-genome tool echoes
-back is not guaranteed), and stage 02 **reports the match rate** instead of
-assuming it: it aborts if nothing joins and warns below 90 %. A silent join
-failure would give every CDS its own family, which looks like a very open
-pan-genome and is invisible in every downstream number.
-
-Two conflicts are resolved explicitly rather than by file order, and both are
-counted in `stage02_summary.json`:
-
-- a node claimed by several clusters (PanTA splits paralogs; this pipeline
-  dereplicates identical proteins) goes to the majority of its locus tags, ties
-  broken on the cluster name;
-- a locus tag with no node (stage 01 drops CDS below `gff.min_aa`, PanTA does
-  not) is skipped and counted.
-
-`--run-panta` will invoke `panta main` from here, but that is for small test
-sets: a real cohort takes hours and belongs in a job script.
-
-Two fallbacks exist for people without PanTA output. **Neither reproduces the
-study's families**, and `stage02_summary.json` always records which backend
-ran. `mmseqs` clusters the proteins by sequence identity; `gene_name` groups by
-the GFF `gene=` attribute and is much weaker still, because every unnamed CDS
-becomes its own family.
 
 [1] Le, Nguyen et al. *PanTA: ultra-fast gene-centred pangenome construction
 for very large collections of genomes.* <https://github.com/amromics/panta> ·
@@ -110,22 +76,12 @@ conda install -c bioconda ncbi-amrfinderplus mmseqs2
 amrfinder -u          # download the AMRFinderPlus database
 ```
 
-**AMRFinderPlus** (stage 03) supplies the curated catalogue the mechanism
-channels are indexed by. **Set `annotate.organism`**: without it AMRFinderPlus
-reports acquired genes only, so the target-alteration channel stays empty and
-no `POINT::` nodes exist — the model still trains and still reports an
-accuracy, which is what makes this failure worth naming. Both the pre-4.0
-column names (`Type`, `Subtype`) and the 4.x names (`Element type`,
-`Element subtype`) are read; `make test` fails if the planted point mutations
-do not become `POINT::` nodes.
-
 ### The channel rule table
 
 `rules/channel_rules.csv` maps a normalised gene name to a mechanism channel,
 an evidence mode (presence, mutation, absence, expression, intrinsic) and the
 CARD drug classes it acts on. It is the table of the paper (56 rules; the
-`group` column is for reading only). The first rule that matches wins, so
-narrow rules come before broad ones. The modelling stage reads it at run time
+`group` column is for reading only). The modelling stage reads it at run time
 (`--rules`, or `rules:` in the config), validates every row, and records the
 file's SHA-256 in `r4_run_config` and the rules themselves in
 `r3_channel_rules.csv`. Edit a copy rather than the original if you want to
@@ -189,34 +145,7 @@ Use the paper's training pool and test list (`data/splits/`, already set in
 `main`, `main_1ch` or `main_famupdown` (the study's own files are tagged
 `none`, after a switch that no longer exists).
 
-### Where `model_pipeline.py` comes from
 
-It is the study notebook
-`AmrChannelGNN_run1_default_rep1_v2_gbm_patched.ipynb`, flattened into one
-script and then trimmed to what the paper and the talk report; the git history
-keeps the untrimmed flattening (`Regenerate model_pipeline.py ...`). Compared with
-the notebook:
-
-1. the Colab paths are command-line arguments, and a graph node may declare its
-   kind, so sample identifiers need not be ENA accessions;
-2. the channel rule table is read from `rules/channel_rules.csv` instead of
-   being written in the code (the 56 rules are identical);
-3. options and experiments the paper does not report are removed: the
-   mutation-node encoder layer, the alternative point-mutation poolings, the
-   graph-filter sensitivity switches and the superseded `::absent`
-   construction, the background-drop control, the alternative policies for
-   intermediate (I) calls, the feature-separability table, the
-   explainable-ceiling print-out, and the notebook's cell for comparing two
-   runs (stage 07 makes that comparison);
-4. the GBM baseline uses XGBoost only, and no longer falls back to GNN numbers
-   written into the code when the seed loop has not run;
-5. AMRFinderPlus 4.x column names are understood, and `r2_annotation_as_used`
-   writes the element symbol rather than a Python tuple.
-
-The model and its training loop (cells 2–3b) are unchanged. On the synthetic
-fixture, every table the trimmed script keeps has the same values as the
-untrimmed script's; only columns and rows describing removed options are gone.
-That check is plumbing, not science: the fixture is 40 toy genomes.
 
 ## What this pipeline does not do
 
